@@ -26,6 +26,11 @@ import (
 // UploadRequest describes one file for [Client.Upload].
 type UploadRequest struct {
 	// Data is the file content. It is streamed, not buffered. Required.
+	//
+	// Upload stops reading Data before it returns. If the request fails while
+	// a Read is in progress, Upload waits for that Read to return, so a
+	// reader that can block forever (a network stream, a pipe) should have
+	// its own timeout or be closed by the caller on cancellation.
 	Data io.Reader
 	// Filename is the original file name, such as "IMG_0001.jpg". Immich uses
 	// its extension to detect the file type. Required.
@@ -44,11 +49,17 @@ type UploadRequest struct {
 	// Visibility sets the asset's visibility (timeline, archive, hidden,
 	// locked). Empty leaves the server default.
 	Visibility AssetVisibility
-	// Duration is the length of a video. Optional.
+	// Duration is the length of a video, sent in whole milliseconds (less
+	// than 1ms is not sent). Optional.
 	Duration time.Duration
 	// LivePhotoVideoID links an already uploaded video as the motion part of
 	// a live photo. Optional.
 	LivePhotoVideoID *openapi_types.UUID
+	// Sidecar is an XMP sidecar file for the asset, sent as sidecarData.
+	// Optional; same reading rules as Data.
+	Sidecar io.Reader
+	// Metadata is a list of asset metadata items, sent as JSON. Optional.
+	Metadata []AssetMetadataUpsertItemDto
 }
 
 // Upload uploads one file as a new asset.
@@ -73,10 +84,17 @@ func (c *Client) Upload(ctx context.Context, req UploadRequest, reqEditors ...Re
 
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		pw.CloseWithError(writeUploadForm(mw, req))
 	}()
-	defer pr.Close()
+	// Make the writer stop and wait for it, so nothing reads req.Data or
+	// req.Sidecar after Upload returns.
+	defer func() {
+		pr.CloseWithError(errUploadDone)
+		<-done
+	}()
 
 	var params *UploadAssetParams
 	if req.Checksum != "" {
@@ -101,6 +119,8 @@ func (c *Client) Upload(ctx context.Context, req UploadRequest, reqEditors ...Re
 	return &out, nil
 }
 
+var errUploadDone = errors.New("immich: upload finished")
+
 func writeUploadForm(mw *multipart.Writer, req UploadRequest) error {
 	fields := [][2]string{
 		{"fileCreatedAt", formatTime(req.FileCreatedAt)},
@@ -112,28 +132,45 @@ func writeUploadForm(mw *multipart.Writer, req UploadRequest) error {
 	if req.Visibility != "" {
 		fields = append(fields, [2]string{"visibility", string(req.Visibility)})
 	}
-	if req.Duration > 0 {
+	if req.Duration >= time.Millisecond {
 		fields = append(fields, [2]string{"duration", strconv.FormatInt(req.Duration.Milliseconds(), 10)})
 	}
 	if req.LivePhotoVideoID != nil {
 		fields = append(fields, [2]string{"livePhotoVideoId", req.LivePhotoVideoID.String()})
+	}
+	if len(req.Metadata) > 0 {
+		b, err := json.Marshal(req.Metadata)
+		if err != nil {
+			return fmt.Errorf("immich: encoding upload metadata: %w", err)
+		}
+		fields = append(fields, [2]string{"metadata", string(b)})
 	}
 	for _, f := range fields {
 		if err := mw.WriteField(f[0], f[1]); err != nil {
 			return err
 		}
 	}
+	if err := writeFilePart(mw, "assetData", req.Filename, req.Data); err != nil {
+		return err
+	}
+	if req.Sidecar != nil {
+		if err := writeFilePart(mw, "sidecarData", req.Filename+".xmp", req.Sidecar); err != nil {
+			return err
+		}
+	}
+	return mw.Close()
+}
+
+func writeFilePart(mw *multipart.Writer, field, filename string, r io.Reader) error {
 	h := make(textproto.MIMEHeader)
-	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="assetData"; filename="%s"`, escapeQuotes(req.Filename)))
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, field, escapeQuotes(filename)))
 	h.Set("Content-Type", "application/octet-stream")
 	part, err := mw.CreatePart(h)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(part, req.Data); err != nil {
-		return err
-	}
-	return mw.Close()
+	_, err = io.Copy(part, r)
+	return err
 }
 
 // UploadFile uploads the file at path. It computes the SHA-1 checksum first

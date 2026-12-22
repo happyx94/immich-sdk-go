@@ -28,6 +28,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Find target Immich release
         id: target
@@ -91,7 +93,9 @@ jobs:
           git checkout -b "$BRANCH"
           git add -A
           git commit -q -m "Regenerate from Immich $TAG"
-          git push -q origin "$BRANCH"
+          AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$AUTH"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" push -q origin "$BRANCH"
           DRAFT=""
           if [ "$TEST_OUTCOME" != "success" ]; then DRAFT="--draft"; fi
           {
@@ -99,7 +103,13 @@ jobs:
             echo
             echo "Vet and tests: **$TEST_OUTCOME** ([run]($RUN_URL))."
             echo
-            echo "CI on pull requests opened by Actions waits for a maintainer to approve the run."
+            echo "CI doesn't run on pull requests opened by this workflow. To run it, close and reopen the pull request, or"
+            echo "push a commit to the branch."
+            echo
+            echo "Before merging:"
+            echo
+            echo "- [ ] Add a row to the README versions table (next minor version, Immich $TAG)"
+            echo "- [ ] Add a CHANGELOG.md entry"
             echo
             echo '```'
             git diff --stat HEAD~1 | tail -5

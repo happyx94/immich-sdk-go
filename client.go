@@ -6,7 +6,6 @@ package immich
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"runtime/debug"
@@ -53,7 +52,7 @@ func WithClient(c *http.Client) Option {
 
 // WithAccessToken authenticates with a session token, sent as
 // "Authorization: Bearer <token>", instead of an API key. Get a token from
-// LoginWithResponse. Pass an empty apiKey to NewClient when using this.
+// LoginWithResponse. The apiKey passed to NewClient must be empty.
 func WithAccessToken(token string) Option {
 	return func(cfg *config) { cfg.accessToken = token }
 }
@@ -63,8 +62,14 @@ func WithUserAgent(ua string) Option {
 	return func(cfg *config) { cfg.userAgent = ua }
 }
 
-// WithRequestEditor adds a function that can change every request before it
-// is sent, for example to add a header.
+// WithRequestEditor adds a function that can change every request to the
+// server before it is sent, for example to add a header. Like credentials, it
+// only runs for requests to the server itself, including redirect hops there,
+// not for a redirect to another host.
+//
+// Editors passed to a single call (the reqEditors argument of the generated
+// methods) are different: they change the request once, before it is sent,
+// and net/http's redirect rules decide which headers follow a redirect.
 func WithRequestEditor(fn RequestEditorFn) Option {
 	return func(cfg *config) { cfg.editors = append(cfg.editors, fn) }
 }
@@ -77,8 +82,10 @@ func WithRequestEditor(fn RequestEditorFn) Option {
 // under Account Settings, API Keys. An empty apiKey (and no
 // [WithAccessToken]) makes a client for the public endpoints only.
 //
-// Credentials are only added to requests for baseURL's scheme, host and
-// port, so a redirect to another host does not carry them.
+// Credentials are only added to requests for baseURL's host and port, so a
+// redirect to another host does not carry them. A redirect from http to https
+// on the same host (port 80 to 443, or the same explicit port) keeps them;
+// https to http never does.
 func NewClient(baseURL, apiKey string, opts ...Option) (*Client, error) {
 	u, err := normalizeBaseURL(baseURL)
 	if err != nil {
@@ -93,9 +100,9 @@ func NewClient(baseURL, apiKey string, opts ...Option) (*Client, error) {
 	}
 
 	t := &transport{
-		scheme:    u.Scheme,
-		hostPort:  hostPort(u),
+		server:    u,
 		userAgent: cfg.userAgent,
+		editors:   cfg.editors,
 	}
 	if t.userAgent == "" {
 		t.userAgent = "immich-sdk-go/" + sdkVersion()
@@ -118,11 +125,7 @@ func NewClient(baseURL, apiKey string, opts ...Option) (*Client, error) {
 	}
 	hc.Transport = t
 
-	gopts := []ClientOption{WithHTTPClient(hc)}
-	for _, fn := range cfg.editors {
-		gopts = append(gopts, WithRequestEditorFn(fn))
-	}
-	cwr, err := NewClientWithResponses(u.String(), gopts...)
+	cwr, err := NewClientWithResponses(u.String(), WithHTTPClient(hc))
 	if err != nil {
 		return nil, err
 	}
@@ -156,36 +159,54 @@ func normalizeBaseURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// hostPort returns u's host and port, with the scheme's default port filled in.
-func hostPort(u *url.URL) string {
-	port := u.Port()
-	if port == "" {
-		port = "80"
-		if u.Scheme == "https" {
-			port = "443"
-		}
+// port returns u's port, or the scheme's default port.
+func port(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
 	}
-	return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
 }
 
-// transport sets the User-Agent on every request and the auth header on
-// requests to the configured server. It runs for each redirect hop too, and
-// because it works on a copy of the request, http.Client never sees the auth
-// header and cannot forward it to another host.
+// sameServer reports whether a request to u may carry the credentials meant
+// for server: same host, and the same scheme and port, or an http to https
+// upgrade (80 to 443, or the same explicit port).
+func sameServer(server, u *url.URL) bool {
+	if !strings.EqualFold(server.Hostname(), u.Hostname()) {
+		return false
+	}
+	sp, up := port(server), port(u)
+	switch {
+	case server.Scheme == u.Scheme:
+		return sp == up
+	case server.Scheme == "http" && u.Scheme == "https":
+		return sp == up || (sp == "80" && up == "443")
+	}
+	return false
+}
+
+// transport sets the User-Agent on every request, and the auth header and
+// WithRequestEditor edits on requests to the configured server. It runs for
+// each redirect hop too, and because it works on a copy of the request,
+// http.Client never sees those headers and cannot forward them to another
+// host.
 type transport struct {
 	base       http.RoundTripper
-	scheme     string
-	hostPort   string
+	server     *url.URL
 	authHeader string
 	authValue  string
 	userAgent  string
+	editors    []RequestEditorFn
 }
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	same := sameServer(t.server, req.URL)
 	setUA := req.Header.Get("User-Agent") == ""
-	setAuth := t.authHeader != "" && req.Header.Get(t.authHeader) == "" &&
-		req.URL.Scheme == t.scheme && hostPort(req.URL) == t.hostPort
-	if !setUA && !setAuth {
+	setAuth := same && t.authHeader != "" && req.Header.Get(t.authHeader) == ""
+	edit := same && len(t.editors) > 0
+	if !setUA && !setAuth && !edit {
 		return t.base.RoundTrip(req)
 	}
 	r := req.Clone(req.Context())
@@ -195,7 +216,22 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if setAuth {
 		r.Header.Set(t.authHeader, t.authValue)
 	}
+	if edit {
+		for _, fn := range t.editors {
+			if err := fn(r.Context(), r); err != nil {
+				closeBody(req)
+				return nil, err
+			}
+		}
+	}
 	return t.base.RoundTrip(r)
+}
+
+// closeBody closes the request body, as a RoundTripper must even on error.
+func closeBody(req *http.Request) {
+	if req.Body != nil {
+		req.Body.Close()
+	}
 }
 
 // sdkVersion reports this module's version from the build info, or "devel"

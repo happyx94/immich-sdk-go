@@ -6,9 +6,11 @@ package immich
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -63,6 +65,15 @@ func newServer(t *testing.T, handler func(w http.ResponseWriter, r *http.Request
 	}))
 	t.Cleanup(srv.Close)
 	return srv, rec
+}
+
+// newServerNoRead is a fake server whose handler answers without reading the
+// request body.
+func newServerNoRead(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return srv
 }
 
 func jsonHandler(status int, body []byte) func(http.ResponseWriter, *http.Request) {
@@ -212,6 +223,100 @@ func TestRedirectSameHostKeepsKey(t *testing.T) {
 	}
 	if len(keys) != 2 || keys[0] != testKey || keys[1] != testKey {
 		t.Errorf("x-api-key per hop = %q", keys)
+	}
+}
+
+func TestSameServer(t *testing.T) {
+	tests := []struct {
+		server, target string
+		want           bool
+	}{
+		{"https://photos.example.com/api", "https://photos.example.com/api/x", true},
+		{"https://photos.example.com/api", "https://PHOTOS.example.com:443/api", true},
+		{"http://photos.example.com/api", "https://photos.example.com/api", true},
+		{"http://photos.example.com:80/api", "https://photos.example.com/api", true},
+		{"http://photos.example.com:2283/api", "https://photos.example.com:2283/api", true},
+		{"http://photos.example.com:2283/api", "https://photos.example.com/api", false},
+		{"https://photos.example.com/api", "http://photos.example.com/api", false},
+		{"https://photos.example.com:8443/api", "https://photos.example.com/api", false},
+		{"https://photos.example.com/api", "https://evil.example.com/api", false},
+		{"https://photos.example.com/api", "https://photos.example.com.evil.test/api", false},
+	}
+	for _, tt := range tests {
+		s, _ := url.Parse(tt.server)
+		u, _ := url.Parse(tt.target)
+		if got := sameServer(s, u); got != tt.want {
+			t.Errorf("sameServer(%s, %s) = %v, want %v", tt.server, tt.target, got, tt.want)
+		}
+	}
+}
+
+type captureRT struct{ last *http.Request }
+
+func (c *captureRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.last = r
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+}
+
+func TestTransportUpgradeKeepsCredentials(t *testing.T) {
+	rt := &captureRT{}
+	c := mustClient(t, "http://photos.example.com", testKey, WithClient(&http.Client{Transport: rt}),
+		WithRequestEditor(func(ctx context.Context, req *http.Request) error {
+			req.Header.Set("X-Trace", "abc")
+			return nil
+		}))
+	tr := c.ClientInterface.(*RawClient).Client.(*http.Client).Transport
+	for _, tt := range []struct {
+		url  string
+		want bool
+	}{
+		{"https://photos.example.com/api/server/ping", true},
+		{"http://photos.example.com/api/server/ping", true},
+		{"https://photos.example.com:8443/api/server/ping", false},
+		{"https://cdn.example.com/x", false},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, tt.url, nil)
+		if _, err := tr.RoundTrip(req); err != nil {
+			t.Fatal(err)
+		}
+		gotKey := rt.last.Header.Get("x-api-key") == testKey
+		gotTrace := rt.last.Header.Get("X-Trace") == "abc"
+		if gotKey != tt.want || gotTrace != tt.want {
+			t.Errorf("%s: key %v, editor %v, want %v", tt.url, gotKey, gotTrace, tt.want)
+		}
+		if req.Header.Get("x-api-key") != "" {
+			t.Errorf("%s: caller's request was modified", tt.url)
+		}
+	}
+}
+
+func TestRequestEditorError(t *testing.T) {
+	srv, _ := newServer(t, jsonHandler(200, fixture(t, "ping.json")))
+	c := mustClient(t, srv.URL, testKey, WithRequestEditor(func(ctx context.Context, req *http.Request) error {
+		return errors.New("no thanks")
+	}))
+	if _, err := c.PingServerWithResponse(context.Background()); err == nil || !strings.Contains(err.Error(), "no thanks") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestRedirectToOtherHostDropsEditorHeaders(t *testing.T) {
+	other, otherRec := newServer(t, jsonHandler(200, fixture(t, "ping.json")))
+	srv, rec := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/api/server/ping", http.StatusFound)
+	})
+	c := mustClient(t, srv.URL, testKey, WithRequestEditor(func(ctx context.Context, req *http.Request) error {
+		req.Header.Set("X-Trace", "abc")
+		return nil
+	}))
+	if err := CheckResponse(c.PingServerWithResponse(context.Background())); err != nil {
+		t.Fatal(err)
+	}
+	if rec.header.Get("X-Trace") != "abc" {
+		t.Error("editor header missing on the server itself")
+	}
+	if got := otherRec.header.Get("X-Trace"); got != "" {
+		t.Errorf("editor header forwarded to another host: %q", got)
 	}
 }
 

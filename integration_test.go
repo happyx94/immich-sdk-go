@@ -156,6 +156,20 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("metadata search = %+v", found.JSON200.Assets)
 	}
 
+	var all int
+	for a, err := range c.SearchAll(ctx, immich.MetadataSearchDto{OriginalFileName: &name}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.Id != up.Id {
+			t.Fatalf("SearchAll yielded %s", a.Id)
+		}
+		all++
+	}
+	if all != 1 {
+		t.Fatalf("SearchAll yielded %d assets", all)
+	}
+
 	ids := []immich.UUID{up.Id}
 	album, err := c.CreateAlbumWithResponse(ctx, immich.CreateAlbumDto{AlbumName: "integration", AssetIds: &ids})
 	must(t, album, err)

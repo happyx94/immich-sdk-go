@@ -18,12 +18,21 @@
 //
 // The hand-written part is small: [NewClient] (auth, base URL, User-Agent),
 // [Client.Upload] and [Client.UploadFile] for multipart uploads,
-// [Client.Download] and [Client.Thumbnail] for streaming files, and
-// [CheckResponse] to turn non-2xx responses into an [*APIError].
+// [Client.Download] and [Client.Thumbnail] for streaming files,
+// [Client.SearchAll] to page through a metadata search, and [CheckResponse]
+// to turn non-2xx responses into an [*APIError].
 //
-// Optional fields that the API allows to be null use
+// Fields that the API allows to be null use
 // [github.com/oapi-codegen/nullable.Nullable], so "not set" and "null" are
-// different. Leave the field at its zero value to not send it.
+// different:
+//
+//	filter := immich.MetadataSearchDto{City: nullable.NewNullableWithValue("Paris")}
+//	if w, err := asset.Width.Get(); err == nil { ... } // err if null or missing
+//	asset.Width.IsNull(); asset.Width.IsSpecified()
+//
+// An optional nullable field left at its zero value is not sent. A required
+// nullable field in a request body is always sent, so its zero value sends
+// null.
 //
 // The code targets the Immich release in [ImmichVersion].
 package immich

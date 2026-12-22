@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -289,5 +290,105 @@ func TestDownloadTransportError(t *testing.T) {
 	}
 	if _, err := c.Upload(context.Background(), UploadRequest{Data: strings.NewReader("x"), Filename: "a.jpg"}); err == nil {
 		t.Error("want error from closed server")
+	}
+}
+
+func TestUploadSidecarAndMetadata(t *testing.T) {
+	var seen uploadSeen
+	var sidecarName, sidecar string
+	srv, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		mt, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if mt != "multipart/form-data" {
+			t.Errorf("Content-Type = %q", mt)
+		}
+		seen.fields = map[string]string{}
+		mr := multipart.NewReader(r.Body, params["boundary"])
+		var order []string
+		for {
+			p, err := mr.NextPart()
+			if err != nil {
+				break
+			}
+			b, _ := io.ReadAll(p)
+			order = append(order, p.FormName())
+			switch p.FormName() {
+			case "assetData":
+				seen.filename, seen.data = p.FileName(), b
+			case "sidecarData":
+				sidecarName, sidecar = p.FileName(), string(b)
+			default:
+				seen.fields[p.FormName()] = string(b)
+			}
+		}
+		if n := len(order); n < 2 || order[n-2] != "assetData" || order[n-1] != "sidecarData" {
+			t.Errorf("part order = %v", order)
+		}
+		jsonHandler(201, fixture(t, "upload_created.json"))(w, r)
+	})
+	c := mustClient(t, srv.URL, testKey)
+	_, err := c.Upload(context.Background(), UploadRequest{
+		Data:     strings.NewReader("raw"),
+		Filename: "DSC_0001.NEF",
+		Sidecar:  strings.NewReader("<x:xmpmeta/>"),
+		Metadata: []AssetMetadataUpsertItemDto{{Key: "mobile-app", Value: map[string]any{"iCloudId": "abc"}}},
+		Duration: 500 * time.Microsecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sidecar != "<x:xmpmeta/>" || sidecarName != "DSC_0001.NEF.xmp" {
+		t.Errorf("sidecar part = %q %q", sidecarName, sidecar)
+	}
+	if got := seen.fields["metadata"]; got != `[{"key":"mobile-app","value":{"iCloudId":"abc"}}]` {
+		t.Errorf("metadata = %q", got)
+	}
+	if _, ok := seen.fields["duration"]; ok {
+		t.Error("sub-millisecond duration was sent")
+	}
+	if string(seen.data) != "raw" {
+		t.Errorf("assetData = %q", seen.data)
+	}
+}
+
+// countingReader produces endless data slowly and counts reads, flagging any
+// that finish after the test marks the upload as returned.
+type countingReader struct {
+	reads    atomic.Int64
+	returned atomic.Bool
+	late     atomic.Int64
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	r.reads.Add(1)
+	time.Sleep(2 * time.Millisecond)
+	for i := range p {
+		p[i] = 'x'
+	}
+	// A Read still running (or starting) after Upload returned is a bug.
+	if r.returned.Load() {
+		r.late.Add(1)
+	}
+	return len(p), nil
+}
+
+func TestUploadStopsReadingAfterReturn(t *testing.T) {
+	srv := newServerNoRead(t, jsonHandler(401, fixture(t, "error_unauthorized.json")))
+	c := mustClient(t, srv.URL, "wrong")
+	for i := 0; i < 10; i++ {
+		data := &countingReader{}
+		sidecar := &countingReader{}
+		_, err := c.Upload(context.Background(), UploadRequest{Data: data, Filename: "big.mp4", Sidecar: sidecar})
+		data.returned.Store(true)
+		sidecar.returned.Store(true)
+		if err == nil {
+			t.Fatal("want an error")
+		}
+		time.Sleep(50 * time.Millisecond)
+		if n := data.late.Load() + sidecar.late.Load(); n != 0 {
+			t.Fatalf("run %d: %d reads after Upload returned (err %v)", i, n, err)
+		}
+		if data.reads.Load() == 0 {
+			t.Fatalf("run %d: Data never read", i)
+		}
 	}
 }

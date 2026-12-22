@@ -33,6 +33,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
+          HEADING="$(awk -v v="$VERSION" 'index($0, "## " v " ") == 1 || $0 == "## " v' CHANGELOG.md)"
+          if [ -z "$HEADING" ] || printf '%s' "$HEADING" | grep -qi unreleased; then
+            echo "::error::CHANGELOG.md has no dated section for $VERSION (found: ${HEADING:-nothing})"
+            exit 1
+          fi
           awk -v v="$VERSION" '
             /^## / { if (found) exit; if (index($0, "## " v " ") == 1 || $0 == "## " v) { found = 1; next } }
             found { print }
