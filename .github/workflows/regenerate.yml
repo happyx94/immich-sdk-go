@@ -1,0 +1,108 @@
+name: Regenerate
+
+# Checks for a new Immich release, regenerates the client from its OpenAPI spec, runs the tests and opens a
+# pull request. Never merges or tags; releases are cut by hand with a v* tag.
+
+on:
+  schedule:
+    - cron: "37 6 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Immich tag to generate from (default: latest release)"
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: regenerate
+  cancel-in-progress: false
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Find target Immich release
+        id: target
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="$INPUT_TAG"
+          if [ -z "$TAG" ]; then
+            TAG="$(gh api repos/immich-app/immich/releases/latest --jq .tag_name)"
+          fi
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Unexpected tag: $TAG"
+            exit 1
+          fi
+          CURRENT="$(cat spec/IMMICH_VERSION)"
+          BRANCH="immich-$TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          if [ "$TAG" = "$CURRENT" ]; then
+            echo "Already on Immich $TAG."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+            echo "Branch $BRANCH already exists; leaving the open pull request alone."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Immich $CURRENT -> $TAG"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.target.outputs.skip == 'false'
+        with:
+          go-version: stable
+
+      - name: Regenerate
+        if: steps.target.outputs.skip == 'false'
+        run: ./scripts/regenerate.sh "${{ steps.target.outputs.tag }}"
+
+      - name: Build and test
+        id: test
+        if: steps.target.outputs.skip == 'false'
+        continue-on-error: true
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Open pull request
+        if: steps.target.outputs.skip == 'false'
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          BRANCH: ${{ steps.target.outputs.branch }}
+          TEST_OUTCOME: ${{ steps.test.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "No changes to the generated client."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add -A
+          git commit -q -m "Regenerate from Immich $TAG"
+          git push -q origin "$BRANCH"
+          DRAFT=""
+          if [ "$TEST_OUTCOME" != "success" ]; then DRAFT="--draft"; fi
+          {
+            echo "Regenerated from Immich [$TAG](https://github.com/immich-app/immich/releases/tag/$TAG)."
+            echo
+            echo "Vet and tests: **$TEST_OUTCOME** ([run]($RUN_URL))."
+            echo
+            echo "CI on pull requests opened by Actions waits for a maintainer to approve the run."
+            echo
+            echo '```'
+            git diff --stat HEAD~1 | tail -5
+            echo '```'
+          } > "$RUNNER_TEMP/pr-body.md"
+          gh pr create $DRAFT --base main --head "$BRANCH" --title "Regenerate from Immich $TAG" --body-file "$RUNNER_TEMP/pr-body.md"

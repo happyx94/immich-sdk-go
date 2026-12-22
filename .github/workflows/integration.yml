@@ -1,0 +1,61 @@
+name: Integration
+
+# Starts the pinned Immich release with its official docker compose file and runs integration_test.go against it.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  immich:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+
+      - name: Start Immich
+        run: |
+          TAG="$(cat spec/IMMICH_VERSION)"
+          mkdir -p "$RUNNER_TEMP/immich" && cd "$RUNNER_TEMP/immich"
+          curl -fsSL -o docker-compose.yml "https://github.com/immich-app/immich/releases/download/$TAG/docker-compose.yml"
+          curl -fsSL -o .env "https://github.com/immich-app/immich/releases/download/$TAG/example.env"
+          sed -i "s/^IMMICH_VERSION=.*/IMMICH_VERSION=$TAG/" .env
+          # Machine learning is not needed for these tests and its image is large.
+          docker compose up -d --quiet-pull immich-server redis database
+          for i in $(seq 1 90); do
+            if curl -fs http://127.0.0.1:2283/api/server/ping >/dev/null; then
+              echo "Immich $TAG is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose logs --tail 100
+          exit 1
+
+      - name: Test
+        env:
+          IMMICH_TEST_URL: http://127.0.0.1:2283
+        run: go test -tags integration -run Integration -count=1 -v .
+
+      - name: Server logs
+        if: failure()
+        run: cd "$RUNNER_TEMP/immich" && docker compose logs --tail 200 immich-server
+
+      - name: Stop Immich
+        if: always()
+        run: cd "$RUNNER_TEMP/immich" && docker compose down -v

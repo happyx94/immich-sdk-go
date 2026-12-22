@@ -1,0 +1,47 @@
+{
+  "assets": {
+    "count": 1,
+    "items": [
+      {
+        "checksum": "2jmj7l5rSw0yVb/vlWAYkK/YBwk=",
+        "createdAt": "2026-05-02T09:30:11.512Z",
+        "duration": null,
+        "exifInfo": {
+          "city": "Cannon Beach",
+          "country": "United States of America",
+          "dateTimeOriginal": "2026-05-02T09:30:00.000Z",
+          "exifImageHeight": 3024,
+          "exifImageWidth": 4032,
+          "fileSizeInByte": 3145728,
+          "make": "Google",
+          "model": "Pixel 9",
+          "timeZone": "America/Los_Angeles"
+        },
+        "fileCreatedAt": "2026-05-02T09:30:00.000Z",
+        "fileModifiedAt": "2026-05-02T09:30:00.000Z",
+        "hasMetadata": true,
+        "height": 3024,
+        "id": "b7a1c0de-3c4e-4f1a-9d2b-6e5f4a3b2c1d",
+        "isArchived": false,
+        "isEdited": false,
+        "isFavorite": true,
+        "isOffline": false,
+        "isTrashed": false,
+        "libraryId": null,
+        "livePhotoVideoId": null,
+        "localDateTime": "2026-05-02T02:30:00.000Z",
+        "originalFileName": "PXL_20260502_093000.jpg",
+        "originalMimeType": "image/jpeg",
+        "originalPath": "upload/library/admin/2026/2026-05-02/PXL_20260502_093000.jpg",
+        "ownerId": "0c3d2b1a-9e8f-4a7b-8c6d-5e4f3a2b1c0d",
+        "thumbhash": "1QcSHQRnh493V4dIh4eXh1h4kJUI",
+        "type": "IMAGE",
+        "updatedAt": "2026-05-02T09:31:02.004Z",
+        "visibility": "timeline",
+        "width": 4032
+      }
+    ],
+    "nextCursor": null,
+    "nextPage": null
+  }
+}

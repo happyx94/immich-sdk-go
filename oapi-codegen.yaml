@@ -1,0 +1,15 @@
+# oapi-codegen settings for immich.gen.go. Run `go generate` after changing this.
+package: immich
+output: immich.gen.go
+generate:
+  models: true
+  client: true
+output-options:
+  # The hand-written wrapper is called Client, so the generated one is RawClient.
+  client-type-name: RawClient
+  # Optional fields that may be null become nullable.Nullable[T], so leaving
+  # them unset does not send an explicit null (which Immich treats as a filter).
+  nullable-type: true
+compatibility:
+  # AssetTypeEnumIMAGE and AssetVisibilityArchive instead of IMAGE and Archive.
+  always-prefix-enum-values: true
