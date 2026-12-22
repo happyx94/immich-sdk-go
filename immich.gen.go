@@ -3227,15 +3227,6 @@ type AdminOnboardingUpdateDto struct {
 	IsOnboarded bool `json:"isOnboarded"`
 }
 
-// AlbumContributionResponseDto defines model for AlbumContributionResponseDto.
-type AlbumContributionResponseDto struct {
-	// AssetCount Number of assets the user added to the album
-	AssetCount int `json:"assetCount"`
-
-	// UserId User ID
-	UserId openapi_types.UUID `json:"userId"`
-}
-
 // AlbumResponseDto defines model for AlbumResponseDto.
 type AlbumResponseDto struct {
 	// AlbumName Album name
@@ -3248,9 +3239,7 @@ type AlbumResponseDto struct {
 	AlbumUsers []AlbumUserResponseDto `json:"albumUsers"`
 
 	// AssetCount Number of assets
-	AssetCount int `json:"assetCount"`
-
-	// ContributorCounts Only returned when retrieving a single album. Use the album contributions endpoint instead.
+	AssetCount        int                            `json:"assetCount"`
 	ContributorCounts *[]ContributorCountResponseDto `json:"contributorCounts,omitempty"`
 
 	// CreatedAt Creation date
@@ -10491,13 +10480,6 @@ type ClientInterface interface {
 	// Corresponds with PUT /albums/{id}/assets (the `AddAssetsToAlbum` operationId).
 	AddAssetsToAlbum(ctx context.Context, id openapi_types.UUID, body AddAssetsToAlbumJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GetAlbumContributions Retrieve album contributions
-	//
-	// Retrieve the number of assets each user added to a specific album.
-	//
-	// Corresponds with GET /albums/{id}/contributions (the `GetAlbumContributions` operationId).
-	GetAlbumContributions(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
 	// GetAlbumMapMarkers Retrieve album map markers
 	//
 	// Retrieve map marker information for a specific album by its ID.
@@ -14652,23 +14634,6 @@ func (c *RawClient) AddAssetsToAlbumWithBody(ctx context.Context, id openapi_typ
 // Corresponds with PUT /albums/{id}/assets (the `AddAssetsToAlbum` operationId).
 func (c *RawClient) AddAssetsToAlbum(ctx context.Context, id openapi_types.UUID, body AddAssetsToAlbumJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAddAssetsToAlbumRequest(c.Server, id, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetAlbumContributions Retrieve album contributions
-//
-// Retrieve the number of assets each user added to a specific album.
-//
-// Corresponds with GET /albums/{id}/contributions (the `GetAlbumContributions` operationId).
-func (c *RawClient) GetAlbumContributions(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetAlbumContributionsRequest(c.Server, id)
 	if err != nil {
 		return nil, err
 	}
@@ -23228,40 +23193,6 @@ func NewAddAssetsToAlbumRequestWithBody(server string, id openapi_types.UUID, co
 	}
 
 	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
-// NewGetAlbumContributionsRequest constructs an http.Request for the GetAlbumContributions method
-func NewGetAlbumContributionsRequest(server string, id openapi_types.UUID) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/albums/" + pathParam0 + "/contributions"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
 
 	return req, nil
 }
@@ -36066,15 +35997,6 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /albums/{id}/assets (the `AddAssetsToAlbum` operationId).
 	AddAssetsToAlbumWithResponse(ctx context.Context, id openapi_types.UUID, body AddAssetsToAlbumJSONRequestBody, reqEditors ...RequestEditorFn) (*AddAssetsToAlbumResponse, error)
 
-	// GetAlbumContributionsWithResponse Retrieve album contributions
-	//
-	// Retrieve the number of assets each user added to a specific album.
-	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with GET /albums/{id}/contributions (the `GetAlbumContributions` operationId).
-	GetAlbumContributionsWithResponse(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetAlbumContributionsResponse, error)
-
 	// GetAlbumMapMarkersWithResponse Retrieve album map markers
 	//
 	// Retrieve map marker information for a specific album by its ID.
@@ -41214,47 +41136,6 @@ func (r AddAssetsToAlbumResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r AddAssetsToAlbumResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type GetAlbumContributionsResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *[]AlbumContributionResponseDto
-}
-
-// GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r GetAlbumContributionsResponse) GetJSON200() *[]AlbumContributionResponseDto {
-	return r.JSON200
-}
-
-// GetBody returns the raw response body bytes
-func (r GetAlbumContributionsResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r GetAlbumContributionsResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r GetAlbumContributionsResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r GetAlbumContributionsResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -52214,21 +52095,6 @@ func (c *ClientWithResponses) AddAssetsToAlbumWithResponse(ctx context.Context, 
 	return ParseAddAssetsToAlbumResponse(rsp)
 }
 
-// GetAlbumContributionsWithResponse Retrieve album contributions
-//
-// Retrieve the number of assets each user added to a specific album.
-//
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with GET /albums/{id}/contributions (the `GetAlbumContributions` operationId).
-func (c *ClientWithResponses) GetAlbumContributionsWithResponse(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetAlbumContributionsResponse, error) {
-	rsp, err := c.GetAlbumContributions(ctx, id, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseGetAlbumContributionsResponse(rsp)
-}
-
 // GetAlbumMapMarkersWithResponse Retrieve album map markers
 //
 // Retrieve map marker information for a specific album by its ID.
@@ -58677,32 +58543,6 @@ func ParseAddAssetsToAlbumResponse(rsp *http.Response) (*AddAssetsToAlbumRespons
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest []BulkIdResponseDto
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON200 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseGetAlbumContributionsResponse parses an HTTP response from a GetAlbumContributionsWithResponse call
-func ParseGetAlbumContributionsResponse(rsp *http.Response) (*GetAlbumContributionsResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &GetAlbumContributionsResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest []AlbumContributionResponseDto
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

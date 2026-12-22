@@ -3,4 +3,4 @@
 package immich
 
 // ImmichVersion is the Immich release whose OpenAPI spec this package was generated from.
-const ImmichVersion = "v4.0.1"
+const ImmichVersion = "v4.0.0"
