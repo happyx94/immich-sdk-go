@@ -7,7 +7,7 @@ set -euo pipefail
 TAG="${1:?usage: ./scripts/regenerate.sh <immich-tag>}"
 cd "$(dirname "$0")/.."
 
-curl -fsSL -o spec/immich-openapi-specs.json \
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o spec/immich-openapi-specs.json \
   "https://raw.githubusercontent.com/immich-app/immich/${TAG}/open-api/immich-openapi-specs.json"
 echo "$TAG" > spec/IMMICH_VERSION
 
