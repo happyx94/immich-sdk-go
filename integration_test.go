@@ -143,6 +143,38 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("second upload = %+v", again)
 	}
 
+	// UploadMissing skips the file the server has and sends only the new one.
+	newPath := t.TempDir() + "/integration-new.jpg"
+	if err := os.WriteFile(newPath, testJPEG(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := c.UploadMissing(ctx, []string{path, newPath}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing[0].Status != immich.UploadMissingSkipped || missing[0].AssetID != up.Id {
+		t.Fatalf("UploadMissing on the uploaded file = %+v", missing[0])
+	}
+	if missing[1].Status != immich.UploadMissingUploaded || missing[1].AssetID == up.Id {
+		t.Fatalf("UploadMissing on the new file = %+v", missing[1])
+	}
+	newID := missing[1].AssetID
+	defer func() {
+		_, _ = c.DeleteAssetsWithResponse(context.Background(), immich.AssetBulkDeleteDto{Ids: []immich.UUID{newID}, Force: ptr(true)})
+	}()
+	newInfo, err := c.GetAssetInfoWithResponse(ctx, newID, nil)
+	must(t, newInfo, err)
+	if newInfo.JSON200.OriginalFileName != "integration-new.jpg" {
+		t.Fatalf("new asset = %q", newInfo.JSON200.OriginalFileName)
+	}
+	again2, err := c.UploadMissing(ctx, []string{path, newPath}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again2[0].Status != immich.UploadMissingSkipped || again2[1].Status != immich.UploadMissingSkipped || again2[1].AssetID != newID {
+		t.Fatalf("second UploadMissing = %+v", again2)
+	}
+
 	info, err := c.GetAssetInfoWithResponse(ctx, up.Id, nil)
 	must(t, info, err)
 	if info.JSON200.OriginalFileName != "integration.jpg" || info.JSON200.Type != immich.AssetTypeEnumIMAGE {

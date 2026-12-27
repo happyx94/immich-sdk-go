@@ -18,6 +18,7 @@
 //
 // The hand-written part is small: [NewClient] (auth, base URL, User-Agent),
 // [Client.Upload] and [Client.UploadFile] for multipart uploads,
+// [Client.UploadMissing] to upload only files the server doesn't have yet,
 // [Client.Download] and [Client.Thumbnail] for streaming files,
 // [Client.DownloadToFile] to save an original to disk,
 // [Client.SearchAssetPages], [Client.SearchSmartPages] and [Client.SearchAll]

@@ -5,8 +5,6 @@ package immich
 
 import (
 	"context"
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,8 +12,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -175,34 +171,18 @@ func writeFilePart(mw *multipart.Writer, field, filename string, r io.Reader) er
 
 // UploadFile uploads the file at path. It computes the SHA-1 checksum first
 // (so the server can skip duplicates) and uses the file's modification time
-// for both timestamps. Use [Client.Upload] to set other fields.
+// for both timestamps. Use [Client.Upload] to set other fields, and
+// [Client.UploadMissing] to skip sending files the server already has.
+//
+// If the file changes after it was hashed (size, modification time or
+// identity) or while it is sent, UploadFile returns a [*FileChangedError]
+// instead of sending content that doesn't match the checksum.
 func (c *Client) UploadFile(ctx context.Context, path string, reqEditors ...RequestEditorFn) (*AssetMediaResponseDto, error) {
-	f, err := os.Open(path)
+	sum, info, err := hashFile(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("immich: %s is not a regular file", path)
-	}
-	h := sha1.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return nil, err
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-	return c.Upload(ctx, UploadRequest{
-		Data:           f,
-		Filename:       filepath.Base(path),
-		FileCreatedAt:  st.ModTime(),
-		FileModifiedAt: st.ModTime(),
-		Checksum:       hex.EncodeToString(h.Sum(nil)),
-	}, reqEditors...)
+	return c.uploadHashed(ctx, hashedFile{path: path, checksum: sum, info: info}, reqEditors)
 }
 
 // Download returns the original file of an asset. The caller must close the

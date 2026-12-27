@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.2 (2026-12-27)
+
+- `UploadMissing` uploads only the files the server doesn't have yet. It hashes each file, asks
+  `/assets/bulk-upload-check` in batches (`BatchSize`, default 500) and uploads the rest with `Concurrency` workers
+  (default 2). It returns one `UploadMissingResult` per path, in order: uploaded, skipped with the existing asset ID,
+  or failed with the error. Files with the same contents are uploaded once, and a server error fails the whole group
+  instead of sending the same bytes again. `OnResult` reports each file as it finishes. If the context is cancelled,
+  files it didn't get to fail with the context's error.
+- `UploadFile` now checks that the file hasn't changed since it was hashed and returns `*FileChangedError` if it
+  was rewritten or replaced, or if its size changes during the upload. Before, it could send a file whose contents
+  didn't match the checksum it sent.
+- `UploadRejectedError` for files the server turns down for a reason other than a duplicate.
+
 ## 0.1.1 (2026-12-27)
 
 - `SearchAssetPages` and `SearchSmartPages` return search results a page at a time as an `iter.Seq2`. They follow

@@ -1,0 +1,433 @@
+// Copyright 2026 happyx94
+// SPDX-License-Identifier: Apache-2.0
+
+package immich
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+// UploadMissingStatus says what happened to one file in [Client.UploadMissing].
+type UploadMissingStatus string
+
+const (
+	// UploadMissingUploaded means the file was sent and stored as a new asset.
+	UploadMissingUploaded UploadMissingStatus = "uploaded"
+	// UploadMissingSkipped means the server already had a file with the same
+	// checksum, so it was not sent. AssetID is the existing asset.
+	UploadMissingSkipped UploadMissingStatus = "skipped"
+	// UploadMissingFailed means the file could not be read, checked or
+	// uploaded. Err says why.
+	UploadMissingFailed UploadMissingStatus = "failed"
+)
+
+// UploadMissingResult is the outcome for one path passed to
+// [Client.UploadMissing].
+type UploadMissingResult struct {
+	// Path is the path as passed in.
+	Path string
+	// Checksum is the file's SHA-1, hex encoded. Empty if the file could not
+	// be read.
+	Checksum string
+	// Status is what happened to the file.
+	Status UploadMissingStatus
+	// AssetID is the new asset for UploadMissingUploaded and the existing one
+	// for UploadMissingSkipped.
+	AssetID UUID
+	// IsTrashed is true when the file was skipped because of an asset that is
+	// in the trash. Restore it to see it again; the file was not sent. It is
+	// always false when the server only spotted the duplicate during the
+	// upload, after the check said the file was new.
+	IsTrashed bool
+	// Err is set for UploadMissingFailed.
+	Err error
+}
+
+// UploadMissingOptions configures [Client.UploadMissing]. The zero value uses
+// the defaults.
+type UploadMissingOptions struct {
+	// BatchSize is how many files are hashed and checked with one
+	// bulk-upload-check request. Default 500.
+	BatchSize int
+	// Concurrency is how many files are uploaded at the same time. Default 2.
+	Concurrency int
+	// OnResult, if set, is called once per path as soon as its result is
+	// known, for progress reporting. Calls never overlap.
+	OnResult func(UploadMissingResult)
+}
+
+// UploadRejectedError is returned in [UploadMissingResult.Err] when the bulk
+// upload check rejects a file for a reason other than being a duplicate, or
+// leaves it out of its answer.
+type UploadRejectedError struct {
+	Path string
+	// Reason is the server's reason, such as "unsupported-format", or
+	// "no result" if the server did not answer for this file.
+	Reason string
+}
+
+func (e *UploadRejectedError) Error() string {
+	return fmt.Sprintf("immich: upload check rejected %s: %s", e.Path, e.Reason)
+}
+
+// FileChangedError is returned when a file changes between being hashed and
+// being uploaded, or while it is being uploaded. Uploading it anyway would
+// send content that doesn't match the checksum the server was given.
+type FileChangedError struct {
+	Path string
+}
+
+func (e *FileChangedError) Error() string {
+	return fmt.Sprintf("immich: %s changed while being uploaded", e.Path)
+}
+
+// UploadMissing uploads the files at paths that the server doesn't have yet.
+//
+// It works in batches: it hashes each file (SHA-1, streamed), asks the server
+// which checksums it already has with one bulk-upload-check request, and then
+// uploads only the rest, Concurrency at a time. Files the server has are not
+// sent at all, which is what makes this cheaper than calling [Client.UploadFile]
+// on every file. Identical files in the same batch are sent once; the others
+// are reported as skipped with that asset's id.
+//
+// Each file is checked again just before it is sent (size, modification time
+// and identity); if it changed after it was hashed, or changes while it is
+// sent, its result is a [*FileChangedError] and the rest carry on. Uploads use
+// the file's modification time for both timestamps, as [Client.UploadFile]
+// does.
+//
+// The returned slice has one result per path, in the same order. Problems with
+// single files are reported in their result, not as the error. The error is
+// non-nil only when ctx ends early; files not finished by then have status
+// UploadMissingFailed with ctx's error.
+func (c *Client) UploadMissing(ctx context.Context, paths []string, opts *UploadMissingOptions, reqEditors ...RequestEditorFn) ([]UploadMissingResult, error) {
+	var o UploadMissingOptions
+	if opts != nil {
+		o = *opts
+	}
+	if o.BatchSize <= 0 {
+		o.BatchSize = 500
+	}
+	if o.Concurrency <= 0 {
+		o.Concurrency = 2
+	}
+
+	results := make([]UploadMissingResult, len(paths))
+	done := make([]bool, len(paths))
+	record := func(i int, r UploadMissingResult) {
+		results[i], done[i] = r, true
+		if o.OnResult != nil {
+			o.OnResult(r)
+		}
+	}
+
+	for start := 0; start < len(paths) && ctx.Err() == nil; start += o.BatchSize {
+		end := min(start+o.BatchSize, len(paths))
+		c.uploadMissingBatch(ctx, paths, start, end, o.Concurrency, record, reqEditors)
+	}
+
+	var err error
+	for i, p := range paths {
+		if !done[i] {
+			err = ctx.Err()
+			results[i] = UploadMissingResult{Path: p, Status: UploadMissingFailed, Err: err}
+		}
+	}
+	return results, err
+}
+
+// hashedFile is a file hashed for UploadMissing, with the stat taken at that
+// time.
+type hashedFile struct {
+	index    int
+	path     string
+	checksum string
+	info     os.FileInfo
+}
+
+func (c *Client) uploadMissingBatch(ctx context.Context, paths []string, start, end, concurrency int, record func(int, UploadMissingResult), reqEditors []RequestEditorFn) {
+	fail := func(i int, checksum string, err error) {
+		record(i, UploadMissingResult{Path: paths[i], Checksum: checksum, Status: UploadMissingFailed, Err: err})
+	}
+
+	// Hash. Files with the same checksum form one group, in input order.
+	groups := map[string][]hashedFile{}
+	var order []string
+	for i := start; i < end; i++ {
+		if ctx.Err() != nil {
+			return
+		}
+		sum, info, err := hashFile(ctx, paths[i])
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			fail(i, "", err)
+			continue
+		}
+		if _, ok := groups[sum]; !ok {
+			order = append(order, sum)
+		}
+		groups[sum] = append(groups[sum], hashedFile{index: i, path: paths[i], checksum: sum, info: info})
+	}
+	if len(order) == 0 {
+		return
+	}
+
+	// Check. The checksum doubles as the item id, since it is unique here.
+	items := make([]AssetBulkUploadCheckItem, len(order))
+	for i, sum := range order {
+		items[i] = AssetBulkUploadCheckItem{Id: sum, Checksum: sum}
+	}
+	resp, err := c.CheckBulkUploadWithResponse(ctx, AssetBulkUploadCheckDto{Assets: items}, reqEditors...)
+	if err == nil {
+		err = CheckResponse(resp, nil)
+	}
+	if err == nil && resp.JSON200 == nil {
+		err = errors.New("immich: bulk upload check returned no results")
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		for _, sum := range order {
+			for _, f := range groups[sum] {
+				fail(f.index, sum, err)
+			}
+		}
+		return
+	}
+	answers := make(map[string]AssetBulkUploadCheckResult, len(resp.JSON200.Results))
+	for _, r := range resp.JSON200.Results {
+		if _, seen := answers[r.Id]; !seen {
+			answers[r.Id] = r
+		}
+	}
+
+	var toUpload [][]hashedFile
+	for _, sum := range order {
+		group := groups[sum]
+		a, ok := answers[sum]
+		switch {
+		case !ok:
+			for _, f := range group {
+				fail(f.index, sum, &UploadRejectedError{Path: f.path, Reason: "no result"})
+			}
+		case a.Action == AssetUploadActionAccept:
+			toUpload = append(toUpload, group)
+		case a.Reason != nil && *a.Reason == AssetRejectReasonDuplicate && a.AssetId != nil:
+			trashed := a.IsTrashed != nil && *a.IsTrashed
+			for _, f := range group {
+				record(f.index, UploadMissingResult{Path: f.path, Checksum: sum, Status: UploadMissingSkipped, AssetID: *a.AssetId, IsTrashed: trashed})
+			}
+		default:
+			reason := "rejected"
+			if a.Reason != nil {
+				reason = string(*a.Reason)
+			}
+			for _, f := range group {
+				fail(f.index, sum, &UploadRejectedError{Path: f.path, Reason: reason})
+			}
+		}
+	}
+
+	// Upload, concurrency groups at a time. Results are recorded from this
+	// goroutine so OnResult calls never overlap.
+	type groupResult struct {
+		files   []hashedFile
+		results []UploadMissingResult
+	}
+	jobs := make(chan []hashedFile)
+	out := make(chan groupResult)
+	var wg sync.WaitGroup
+	for range min(concurrency, len(toUpload)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for group := range jobs {
+				out <- groupResult{group, c.uploadGroup(ctx, group, reqEditors)}
+			}
+		}()
+	}
+	go func() {
+		defer close(jobs)
+		for _, g := range toUpload {
+			select {
+			case jobs <- g:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		wg.Wait()
+		close(out)
+	}()
+	for gr := range out {
+		for i, r := range gr.results {
+			if r.Status == UploadMissingFailed && ctx.Err() != nil && errors.Is(r.Err, ctx.Err()) {
+				continue // reported with the other unfinished files
+			}
+			record(gr.files[i].index, r)
+		}
+	}
+}
+
+// uploadGroup uploads the first file of a group of identical files and
+// reports the others as skipped. If a copy can't be read or changed since it
+// was hashed, the next copy is tried. Any other error fails the whole group,
+// since sending the same bytes again would most likely fail the same way.
+func (c *Client) uploadGroup(ctx context.Context, group []hashedFile, reqEditors []RequestEditorFn) []UploadMissingResult {
+	results := make([]UploadMissingResult, len(group))
+	for i, f := range group {
+		if err := ctx.Err(); err != nil {
+			for j := i; j < len(group); j++ {
+				results[j] = UploadMissingResult{Path: group[j].path, Checksum: f.checksum, Status: UploadMissingFailed, Err: err}
+			}
+			return results
+		}
+		res, err := c.uploadHashed(ctx, f, reqEditors)
+		if err != nil {
+			results[i] = UploadMissingResult{Path: f.path, Checksum: f.checksum, Status: UploadMissingFailed, Err: err}
+			if localFileError(err) {
+				continue
+			}
+			for j := i + 1; j < len(group); j++ {
+				results[j] = UploadMissingResult{Path: group[j].path, Checksum: f.checksum, Status: UploadMissingFailed, Err: err}
+			}
+			return results
+		}
+		// A duplicate here means someone else uploaded the same file after the check.
+		status := UploadMissingUploaded
+		if res.Status == AssetMediaStatusDuplicate {
+			status = UploadMissingSkipped
+		}
+		results[i] = UploadMissingResult{Path: f.path, Checksum: f.checksum, Status: status, AssetID: res.Id}
+		for j := i + 1; j < len(group); j++ {
+			results[j] = UploadMissingResult{Path: group[j].path, Checksum: f.checksum, Status: UploadMissingSkipped, AssetID: res.Id}
+		}
+		return results
+	}
+	return results
+}
+
+// localFileError reports whether err is about this copy of the file (gone,
+// unreadable, changed) rather than the server or the network.
+func localFileError(err error) bool {
+	var changed *FileChangedError
+	var pathErr *fs.PathError
+	return errors.As(err, &changed) || errors.As(err, &pathErr)
+}
+
+// hashFile returns the hex SHA-1 of the regular file at path and its stat.
+func hashFile(ctx context.Context, path string) (string, os.FileInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("immich: %s is not a regular file", path)
+	}
+	h := sha1.New()
+	n, err := io.Copy(h, &exactReader{r: ctxReader{ctx, f}, left: info.Size(), path: path})
+	if err != nil {
+		return "", nil, err
+	}
+	if n != info.Size() {
+		return "", nil, &FileChangedError{Path: path}
+	}
+	return hex.EncodeToString(h.Sum(nil)), info, nil
+}
+
+// uploadHashed uploads a file hashed by hashFile, refusing it if it changed
+// since.
+func (c *Client) uploadHashed(ctx context.Context, hf hashedFile, reqEditors []RequestEditorFn) (*AssetMediaResponseDto, error) {
+	f, err := os.Open(hf.path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !unchanged(hf.info, info) {
+		return nil, &FileChangedError{Path: hf.path}
+	}
+	return c.Upload(ctx, UploadRequest{
+		Data:           &exactReader{r: f, left: info.Size(), path: hf.path},
+		Filename:       filepath.Base(hf.path),
+		FileCreatedAt:  info.ModTime(),
+		FileModifiedAt: info.ModTime(),
+		Checksum:       hf.checksum,
+	}, reqEditors...)
+}
+
+// unchanged reports whether b is the same file as a, with the same size and
+// modification time.
+func unchanged(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+// exactReader reads exactly left bytes from r. It fails with a
+// *FileChangedError if r ends early or has more.
+type exactReader struct {
+	r    io.Reader
+	left int64
+	path string
+}
+
+func (e *exactReader) Read(p []byte) (int, error) {
+	if e.left == 0 {
+		var one [1]byte
+		for {
+			n, err := e.r.Read(one[:])
+			if n > 0 {
+				return 0, &FileChangedError{Path: e.path}
+			}
+			if err == io.EOF {
+				return 0, io.EOF
+			}
+			if err != nil {
+				return 0, err
+			}
+		}
+	}
+	if int64(len(p)) > e.left {
+		p = p[:e.left]
+	}
+	n, err := e.r.Read(p)
+	e.left -= int64(n)
+	if err == io.EOF && e.left > 0 {
+		return n, &FileChangedError{Path: e.path}
+	}
+	return n, err
+}
+
+// ctxReader stops reading once ctx is done, so hashing a large file can be
+// cancelled.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
