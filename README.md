@@ -31,6 +31,7 @@ usually work since Immich rarely removes fields.
 | immich-sdk-go | Immich API |
 | --- | --- |
 | 0.1.0 | v4.0.1 |
+| 0.1.1 | v4.0.1 |
 
 The version is also in code: `immich.ImmichVersion`.
 
@@ -89,12 +90,15 @@ func main() {
 	}
 	fmt.Println(favs.JSON200.Assets.Count, "favorites")
 
-	// Every match, page by page.
-	for asset, err := range c.SearchAll(ctx, immich.MetadataSearchDto{IsFavorite: &fav}) {
+	// Every match, one page at a time.
+	size := 500
+	for page, err := range c.SearchAssetPages(ctx, immich.MetadataSearchDto{IsFavorite: &fav, Size: &size}) {
 		if err != nil {
 			log.Fatal(err)
 		}
-		fmt.Println(asset.OriginalFileName)
+		for _, asset := range page {
+			fmt.Println(asset.OriginalFileName)
+		}
 	}
 
 	// Nullable fields: set a filter, read a value.
@@ -124,10 +128,18 @@ Helpers on top of the generated code:
 - `c.Upload(ctx, immich.UploadRequest{...})` streams a multipart upload from any `io.Reader`, with an optional XMP
   sidecar and metadata items. `c.UploadFile(ctx, path)` also sends the file's SHA-1 so the server can skip
   duplicates.
-- `c.SearchAll(ctx, filter)` runs a metadata search and returns every match as an iterator, following the server's
-  page cursor.
+- `c.SearchAssetPages(ctx, filter)` and `c.SearchSmartPages(ctx, query)` return search results one page at a time
+  as an iterator, fetching the next page as you loop. They follow both ways Immich pages: `nextCursor` for requests
+  with `Filter`, `OrderBy` or `Cursor` set, and page numbers for the older flat fields. `c.SearchAll` and
+  `c.SearchSmartAll` yield one asset at a time, and `immich.CollectAssets(pages)` gathers every page into a slice.
+  A server that repeats a page, or answers a cursor request with page numbers, ends the loop with a
+  `*immich.PagingError` (check it with `errors.Is(err, immich.ErrRepeatedPage)` and friends). Smart search with
+  `Filter` set only pages on Immich v4; v3.2 to v3.x return the first page with no next token, so use the flat
+  fields there.
 - `c.Download(ctx, id)` and `c.Thumbnail(ctx, id, immich.AssetMediaSizePreview)` return the file as an
-  `io.ReadCloser`.
+  `io.ReadCloser`. `c.DownloadToFile(ctx, id, path)` writes the original to a temporary file next to `path` and
+  renames it into place when complete, so a failed download leaves `path` untouched. A symlink at `path` is
+  replaced, not followed.
 
 Auth:
 

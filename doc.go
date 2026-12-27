@@ -19,8 +19,10 @@
 // The hand-written part is small: [NewClient] (auth, base URL, User-Agent),
 // [Client.Upload] and [Client.UploadFile] for multipart uploads,
 // [Client.Download] and [Client.Thumbnail] for streaming files,
-// [Client.SearchAll] to page through a metadata search, and [CheckResponse]
-// to turn non-2xx responses into an [*APIError].
+// [Client.DownloadToFile] to save an original to disk,
+// [Client.SearchAssetPages], [Client.SearchSmartPages] and [Client.SearchAll]
+// to page through searches, and [CheckResponse] to turn non-2xx responses into
+// an [*APIError].
 //
 // Fields that the API allows to be null use
 // [github.com/oapi-codegen/nullable.Nullable], so "not set" and "null" are

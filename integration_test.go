@@ -170,19 +170,55 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("SearchAll yielded %d assets", all)
 	}
 
-	ids := []immich.UUID{up.Id}
+	// A second asset, so an album of two can be paged one asset at a time.
+	path2 := t.TempDir() + "/integration2.jpg"
+	if err := os.WriteFile(path2, testJPEG(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	up2, err := c.UploadFile(ctx, path2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ids := []immich.UUID{up.Id, up2.Id}
 	album, err := c.CreateAlbumWithResponse(ctx, immich.CreateAlbumDto{AlbumName: "integration", AssetIds: &ids})
 	must(t, album, err)
 	albums, err := c.GetAllAlbumsWithResponse(ctx, nil)
 	must(t, albums, err)
 	var listed bool
 	for _, a := range *albums.JSON200 {
-		if a.Id == album.JSON201.Id && a.AssetCount == 1 {
+		if a.Id == album.JSON201.Id && a.AssetCount == 2 {
 			listed = true
 		}
 	}
 	if !listed {
-		t.Fatalf("album %s not listed with 1 asset: %+v", album.JSON201.Id, *albums.JSON200)
+		t.Fatalf("album %s not listed with 2 assets: %+v", album.JSON201.Id, *albums.JSON200)
+	}
+
+	// Page through the album one asset at a time, with the flat fields (page
+	// numbers) and with a filter (cursor). Only this album is searched, so
+	// other assets on the server can't change the result.
+	albumIDs := []immich.UUID{album.JSON201.Id}
+	for _, tc := range []struct {
+		name   string
+		filter immich.MetadataSearchDto
+	}{
+		{"page numbers", immich.MetadataSearchDto{AlbumIds: &albumIDs, Size: ptr(1)}},
+		{"cursor", immich.MetadataSearchDto{Filter: &immich.SearchFilter{AlbumIds: &immich.IdsFilter{Any: &albumIDs}}, Size: ptr(1)}},
+	} {
+		pages, seen := 0, map[immich.UUID]bool{}
+		for page, err := range c.SearchAssetPages(ctx, tc.filter) {
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			pages++
+			for _, a := range page {
+				seen[a.Id] = true
+			}
+		}
+		if !seen[up.Id] || !seen[up2.Id] || len(seen) != 2 || pages < 2 {
+			t.Fatalf("%s: %d pages, assets %v", tc.name, pages, seen)
+		}
 	}
 
 	body, err := c.Download(ctx, up.Id)
@@ -196,6 +232,15 @@ func TestIntegration(t *testing.T) {
 	}
 	if !bytes.Equal(downloaded, data) {
 		t.Fatalf("downloaded %d bytes, uploaded %d", len(downloaded), len(data))
+	}
+
+	dest := t.TempDir() + "/original.jpg"
+	n, err := c.DownloadToFile(ctx, up.Id, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if onDisk, err := os.ReadFile(dest); err != nil || !bytes.Equal(onDisk, data) || n != int64(len(data)) {
+		t.Fatalf("DownloadToFile wrote %d bytes (n=%d, err=%v), uploaded %d", len(onDisk), n, err, len(data))
 	}
 
 	// Thumbnails are made by a background job; wait for it.
