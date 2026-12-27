@@ -61,7 +61,8 @@ type UploadMissingOptions struct {
 	// Concurrency is how many files are uploaded at the same time. Default 2.
 	Concurrency int
 	// OnResult, if set, is called once per path as soon as its result is
-	// known, for progress reporting. Calls never overlap.
+	// known, for progress reporting. Calls never overlap, and every result of
+	// a batch comes before any result of the next one.
 	OnResult func(UploadMissingResult)
 }
 
@@ -97,7 +98,11 @@ func (e *FileChangedError) Error() string {
 // uploads only the rest, Concurrency at a time. Files the server has are not
 // sent at all, which is what makes this cheaper than calling [Client.UploadFile]
 // on every file. Identical files in the same batch are sent once; the others
-// are reported as skipped with that asset's id.
+// are reported as skipped with that asset's id. The next batch is hashed
+// while the current one is checked and uploaded, so at most two batches are
+// held in memory and the disk and network stay busy at the same time. Results
+// still come batch by batch: a file in the next batch that can't be read is
+// reported when that batch starts.
 //
 // Each file is checked again just before it is sent (size, modification time
 // and identity); if it changed after it was hashed, or changes while it is
@@ -108,8 +113,13 @@ func (e *FileChangedError) Error() string {
 // The returned slice has one result per path, in the same order. Problems with
 // single files are reported in their result, not as the error. The error is
 // non-nil only when ctx ends early; files not finished by then have status
-// UploadMissingFailed with ctx's error.
+// UploadMissingFailed with ctx's error. That includes read errors in a batch
+// that had not started yet.
 func (c *Client) UploadMissing(ctx context.Context, paths []string, opts *UploadMissingOptions, reqEditors ...RequestEditorFn) ([]UploadMissingResult, error) {
+	return c.uploadMissing(ctx, paths, opts, hashFile, reqEditors)
+}
+
+func (c *Client) uploadMissing(ctx context.Context, paths []string, opts *UploadMissingOptions, hash hashFunc, reqEditors []RequestEditorFn) ([]UploadMissingResult, error) {
 	var o UploadMissingOptions
 	if opts != nil {
 		o = *opts
@@ -130,10 +140,7 @@ func (c *Client) UploadMissing(ctx context.Context, paths []string, opts *Upload
 		}
 	}
 
-	for start := 0; start < len(paths) && ctx.Err() == nil; start += o.BatchSize {
-		end := min(start+o.BatchSize, len(paths))
-		c.uploadMissingBatch(ctx, paths, start, end, o.Concurrency, record, reqEditors)
-	}
+	c.uploadMissingBatches(ctx, paths, o, hash, record, reqEditors)
 
 	var err error
 	for i, p := range paths {
@@ -154,31 +161,92 @@ type hashedFile struct {
 	info     os.FileInfo
 }
 
-func (c *Client) uploadMissingBatch(ctx context.Context, paths []string, start, end, concurrency int, record func(int, UploadMissingResult), reqEditors []RequestEditorFn) {
-	fail := func(i int, checksum string, err error) {
-		record(i, UploadMissingResult{Path: paths[i], Checksum: checksum, Status: UploadMissingFailed, Err: err})
-	}
+// hashFunc hashes one file for UploadMissing. Tests swap it to control timing.
+type hashFunc func(ctx context.Context, path string) (string, os.FileInfo, error)
 
-	// Hash. Files with the same checksum form one group, in input order.
-	groups := map[string][]hashedFile{}
-	var order []string
-	for i := start; i < end; i++ {
+// hashedBatch is one batch of UploadMissing after hashing. Files with the same
+// checksum form one group, in input order.
+type hashedBatch struct {
+	groups map[string][]hashedFile
+	order  []string
+	// failed holds the files that could not be hashed, in input order.
+	failed []hashFailure
+	// complete is false when ctx ended before every file was hashed.
+	complete bool
+}
+
+type hashFailure struct {
+	index int
+	err   error
+}
+
+// uploadMissingBatches runs the batches. While one batch is checked and
+// uploaded, the next one is hashed, so at most two batches are held at once.
+// Results are recorded from this goroutine only, batch by batch.
+func (c *Client) uploadMissingBatches(ctx context.Context, paths []string, o UploadMissingOptions, hash hashFunc, record func(int, UploadMissingResult), reqEditors []RequestEditorFn) {
+	if len(paths) == 0 {
+		return
+	}
+	// The hash-ahead goroutine gets its own context so it stops promptly on
+	// any early return, including a panic in OnResult.
+	hashCtx, cancelHash := context.WithCancel(ctx)
+	defer cancelHash()
+	cur := hashBatch(ctx, paths, 0, min(o.BatchSize, len(paths)), hash)
+	for start := 0; start < len(paths); start += o.BatchSize {
+		var next chan hashedBatch
+		if ns := start + o.BatchSize; ns < len(paths) && ctx.Err() == nil {
+			next = make(chan hashedBatch, 1)
+			go func() { next <- hashBatch(hashCtx, paths, ns, min(ns+o.BatchSize, len(paths)), hash) }()
+		}
+		c.uploadMissingBatch(ctx, paths, cur, o.Concurrency, record, reqEditors)
+		if next == nil {
+			return
+		}
+		// Wait even when ctx has ended, so the hashing goroutine is gone
+		// before UploadMissing returns.
+		cur = <-next
 		if ctx.Err() != nil {
 			return
 		}
-		sum, info, err := hashFile(ctx, paths[i])
+	}
+}
+
+// hashBatch hashes paths[start:end]. It records nothing; the batch's
+// failures are reported when the batch is processed.
+func hashBatch(ctx context.Context, paths []string, start, end int, hash hashFunc) hashedBatch {
+	b := hashedBatch{groups: map[string][]hashedFile{}}
+	for i := start; i < end; i++ {
+		if ctx.Err() != nil {
+			return b
+		}
+		sum, info, err := hash(ctx, paths[i])
 		if err != nil {
 			if ctx.Err() != nil {
-				return
+				return b
 			}
-			fail(i, "", err)
+			b.failed = append(b.failed, hashFailure{i, err})
 			continue
 		}
-		if _, ok := groups[sum]; !ok {
-			order = append(order, sum)
+		if _, ok := b.groups[sum]; !ok {
+			b.order = append(b.order, sum)
 		}
-		groups[sum] = append(groups[sum], hashedFile{index: i, path: paths[i], checksum: sum, info: info})
+		b.groups[sum] = append(b.groups[sum], hashedFile{index: i, path: paths[i], checksum: sum, info: info})
 	}
+	b.complete = true
+	return b
+}
+
+func (c *Client) uploadMissingBatch(ctx context.Context, paths []string, b hashedBatch, concurrency int, record func(int, UploadMissingResult), reqEditors []RequestEditorFn) {
+	fail := func(i int, checksum string, err error) {
+		record(i, UploadMissingResult{Path: paths[i], Checksum: checksum, Status: UploadMissingFailed, Err: err})
+	}
+	if !b.complete || ctx.Err() != nil {
+		return // everything left is reported as cancelled
+	}
+	for _, f := range b.failed {
+		fail(f.index, "", f.err)
+	}
+	groups, order := b.groups, b.order
 	if len(order) == 0 {
 		return
 	}

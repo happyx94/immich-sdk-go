@@ -618,3 +618,144 @@ func TestUploadHashedRefusesStaleFile(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// checkCount reads len(l.checks) under the lock.
+func (l *fakeLibrary) checkCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.checks)
+}
+
+// waitFor fails the test instead of hanging if ch is never closed. The
+// timeout is only a guard; the tests below don't depend on timing.
+func waitFor(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Errorf("timed out waiting for %s", what)
+	}
+}
+
+func TestUploadMissingHashesNextBatchDuringUploads(t *testing.T) {
+	lib, c := newFakeLibrary(t)
+	_, p := writeFiles(t, map[string]string{"a.jpg": "batch one", "b.jpg": "batch two"})
+	paths := []string{p["a.jpg"], p["b.jpg"]}
+	hashedB := make(chan struct{})
+	hash := func(ctx context.Context, path string) (string, os.FileInfo, error) {
+		sum, info, err := hashFile(ctx, path)
+		if path == p["b.jpg"] {
+			close(hashedB)
+		}
+		return sum, info, err
+	}
+	// a's upload is held until b has been hashed, which only happens if
+	// hashing runs ahead of the uploads.
+	lib.onUpload = func() { waitFor(t, hashedB, "the next batch to be hashed") }
+	var calls []string
+	res, err := c.uploadMissing(context.Background(), paths, &UploadMissingOptions{
+		BatchSize: 1,
+		OnResult:  func(r UploadMissingResult) { calls = append(calls, r.Path) },
+	}, hash, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range res {
+		if r.Status != UploadMissingUploaded {
+			t.Errorf("%s: %s %v", r.Path, r.Status, r.Err)
+		}
+	}
+	if len(calls) != 2 || calls[0] != paths[0] || calls[1] != paths[1] {
+		t.Errorf("OnResult order %v", calls)
+	}
+	if n := lib.checkCount(); n != 2 {
+		t.Errorf("%d checks, want 2", n)
+	}
+}
+
+func TestUploadMissingReadErrorWaitsForItsBatch(t *testing.T) {
+	lib, c := newFakeLibrary(t)
+	dir, p := writeFiles(t, map[string]string{"a.jpg": "first a", "b.jpg": "first b"})
+	missing := filepath.Join(dir, "missing.jpg")
+	paths := []string{p["a.jpg"], p["b.jpg"], missing}
+	triedMissing := make(chan struct{})
+	hash := func(ctx context.Context, path string) (string, os.FileInfo, error) {
+		sum, info, err := hashFile(ctx, path)
+		if path == missing {
+			close(triedMissing)
+		}
+		return sum, info, err
+	}
+	// The first batch's uploads wait until the second batch has already
+	// failed to read its file, so a result reported too early would show up
+	// before a and b.
+	lib.onUpload = func() { waitFor(t, triedMissing, "the missing file to be hashed") }
+	var calls []string
+	res, err := c.uploadMissing(context.Background(), paths, &UploadMissingOptions{
+		BatchSize: 2,
+		OnResult:  func(r UploadMissingResult) { calls = append(calls, r.Path) },
+	}, hash, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res[2].Status != UploadMissingFailed || !errors.Is(res[2].Err, os.ErrNotExist) {
+		t.Errorf("missing: %+v", res[2])
+	}
+	if len(calls) != 3 || calls[2] != missing {
+		t.Errorf("OnResult order %v, want the missing file last", calls)
+	}
+	if n := lib.checkCount(); n != 1 {
+		t.Errorf("%d checks, want 1 (the second batch has nothing to check)", n)
+	}
+}
+
+func TestUploadMissingCancelStopsHashingAhead(t *testing.T) {
+	lib, c := newFakeLibrary(t)
+	lib.allowBroken = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, p := writeFiles(t, map[string]string{"a.jpg": "c a", "b.jpg": "c b", "c.jpg": "c c"})
+	paths := []string{p["a.jpg"], p["b.jpg"], p["c.jpg"]}
+	var mu sync.Mutex
+	var hashed []string
+	startedB := make(chan struct{})
+	hashReturned := make(chan struct{})
+	hash := func(ctx context.Context, path string) (string, os.FileInfo, error) {
+		mu.Lock()
+		hashed = append(hashed, path)
+		mu.Unlock()
+		if path == p["b.jpg"] {
+			defer close(hashReturned)
+			close(startedB)
+			<-ctx.Done() // a slow file: only cancellation ends it
+			return "", nil, ctx.Err()
+		}
+		return hashFile(ctx, path)
+	}
+	lib.onUpload = func() {
+		waitFor(t, startedB, "b's hash to start")
+		cancel()
+	}
+	res, err := c.uploadMissing(ctx, paths, &UploadMissingOptions{BatchSize: 1}, hash, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	select {
+	case <-hashReturned:
+	default:
+		t.Error("hashing goroutine still running after return")
+	}
+	for _, r := range res[1:] {
+		if r.Status != UploadMissingFailed || !errors.Is(r.Err, context.Canceled) {
+			t.Errorf("%s: %s %v", r.Path, r.Status, r.Err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(hashed) != 2 {
+		t.Errorf("hashed %v, want only a and b", hashed)
+	}
+	if n := lib.checkCount(); n != 1 {
+		t.Errorf("%d checks after cancel, want 1", n)
+	}
+}

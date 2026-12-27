@@ -33,6 +33,7 @@ usually work since Immich rarely removes fields.
 | 0.1.0 | v4.0.1 |
 | 0.1.1 | v4.0.1 |
 | 0.1.2 | v4.0.1 |
+| 0.1.3 | v4.0.1 |
 
 The version is also in code: `immich.ImmichVersion`.
 
@@ -130,7 +131,8 @@ Helpers on top of the generated code:
   sidecar and metadata items. `c.UploadFile(ctx, path)` also sends the file's SHA-1 so the server can skip
   duplicates.
 - `c.UploadMissing(ctx, paths, nil)` uploads only the files the server doesn't have. It hashes them, asks
-  `/assets/bulk-upload-check` in batches (500 by default) and uploads the rest a few at a time (2 by default). Each
+  `/assets/bulk-upload-check` in batches (500 by default) and uploads the rest a few at a time (2 by default). The
+  next batch is hashed while the current one uploads. Each
   path gets a result with status `UploadMissingUploaded`, `UploadMissingSkipped` (with the existing asset ID) or
   `UploadMissingFailed` (with the error). A file that changes after it was hashed fails with `*FileChangedError`.
 - `c.SearchAssetPages(ctx, filter)` and `c.SearchSmartPages(ctx, query)` return search results one page at a time

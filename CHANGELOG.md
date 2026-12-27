@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3 (2026-12-27)
+
+- `UploadMissing` hashes the next batch while the current one is checked and uploaded, so reading files and
+  uploading overlap instead of taking turns. At most two batches are held at once. Results still come batch by batch:
+  a file in the next batch that can't be read is reported when that batch starts, and `OnResult` calls still never
+  overlap. Cancelling stops the hashing too, and no further checks are sent.
+
 ## 0.1.2 (2026-12-27)
 
 - `UploadMissing` uploads only the files the server doesn't have yet. It hashes each file, asks
