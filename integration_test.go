@@ -282,6 +282,20 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("DownloadToFile wrote %d bytes (n=%d, err=%v), uploaded %d", len(onDisk), n, err, len(data))
 	}
 
+	var calls []immich.DownloadProgress
+	n, err = c.DownloadToFileWithProgress(ctx, up.Id, t.TempDir()+"/progress.jpg", func(p immich.DownloadProgress) {
+		calls = append(calls, p)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) == 0 || calls[len(calls)-1].Received != n || n != int64(len(data)) {
+		t.Fatalf("download progress %+v for %d bytes", calls, n)
+	}
+	if total := calls[len(calls)-1].Total; total != n && total != -1 {
+		t.Fatalf("download progress Total = %d, want %d or -1", total, n)
+	}
+
 	// Thumbnails are made by a background job; wait for it.
 	var thumb []byte
 	for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Second) {

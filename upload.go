@@ -232,6 +232,40 @@ func (c *Client) Thumbnail(ctx context.Context, id openapi_types.UUID, size Asse
 	return streamBody(c.ViewAsset(ctx, id, params, reqEditors...))
 }
 
+// DownloadWithProgress is [Client.Download] with a progress callback.
+//
+// onProgress is called as the returned body is read, on the goroutine reading
+// it: at most once per 1% of the Content-Length (and at least 256 KiB apart),
+// plus once when the body has been read to the end. If the server sent no
+// Content-Length, Total is -1 and calls come every 256 KiB. A body that is cut
+// short gets no final call when its length is known or it is chunked. Received
+// only goes up.
+func (c *Client) DownloadWithProgress(ctx context.Context, id openapi_types.UUID, onProgress func(DownloadProgress), reqEditors ...RequestEditorFn) (io.ReadCloser, error) {
+	resp, err := c.DownloadAsset(ctx, id, nil, reqEditors...)
+	return streamBodyProgress(resp, err, onProgress)
+}
+
+// ThumbnailWithProgress is [Client.Thumbnail] with a progress callback, called
+// as described for [Client.DownloadWithProgress].
+func (c *Client) ThumbnailWithProgress(ctx context.Context, id openapi_types.UUID, size AssetMediaSize, onProgress func(DownloadProgress), reqEditors ...RequestEditorFn) (io.ReadCloser, error) {
+	var params *ViewAssetParams
+	if size != "" {
+		params = &ViewAssetParams{Size: &size}
+	}
+	resp, err := c.ViewAsset(ctx, id, params, reqEditors...)
+	return streamBodyProgress(resp, err, onProgress)
+}
+
+// streamBodyProgress is streamBody with the body wrapped to report progress
+// to fn, if fn is set.
+func streamBodyProgress(resp *http.Response, err error, fn func(DownloadProgress)) (io.ReadCloser, error) {
+	body, err := streamBody(resp, err)
+	if err != nil || fn == nil {
+		return body, err
+	}
+	return newProgressBody(body, resp.ContentLength, fn), nil
+}
+
 func streamBody(resp *http.Response, err error) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err

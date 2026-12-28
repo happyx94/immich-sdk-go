@@ -27,6 +27,18 @@ import (
 // A new file gets mode 0666 minus the umask. A file that is replaced keeps its
 // mode. A symlink at path is replaced by the file, not followed.
 func (c *Client) DownloadToFile(ctx context.Context, id openapi_types.UUID, path string, reqEditors ...RequestEditorFn) (n int64, err error) {
+	return c.downloadToFile(ctx, id, path, nil, reqEditors...)
+}
+
+// DownloadToFileWithProgress is [Client.DownloadToFile] with a progress
+// callback. onProgress counts the bytes received from the server, as described
+// for [Client.DownloadWithProgress], and every call happens before this one
+// returns.
+func (c *Client) DownloadToFileWithProgress(ctx context.Context, id openapi_types.UUID, path string, onProgress func(DownloadProgress), reqEditors ...RequestEditorFn) (n int64, err error) {
+	return c.downloadToFile(ctx, id, path, onProgress, reqEditors...)
+}
+
+func (c *Client) downloadToFile(ctx context.Context, id openapi_types.UUID, path string, onProgress func(DownloadProgress), reqEditors ...RequestEditorFn) (n int64, err error) {
 	var keepMode fs.FileMode
 	replacing := false
 	if st, err := os.Lstat(path); err == nil {
@@ -42,7 +54,7 @@ func (c *Client) DownloadToFile(ctx context.Context, id openapi_types.UUID, path
 		return 0, err
 	}
 
-	body, err := c.Download(ctx, id, reqEditors...)
+	body, err := c.DownloadWithProgress(ctx, id, onProgress, reqEditors...)
 	if err != nil {
 		return 0, err
 	}

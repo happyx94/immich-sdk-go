@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.5 (2026-12-28)
+
+- Download progress. New `DownloadWithProgress`, `ThumbnailWithProgress` and `DownloadToFileWithProgress` take a
+  callback that gets `DownloadProgress` (bytes received, and the `Content-Length` or -1). Calls come as the body is
+  read, at most once per 1% (and at least 256 KiB apart), plus once at the end. The existing methods are unchanged.
+
 ## 0.1.4 (2026-12-27)
 
 - Upload progress. `UploadRequest` has `OnProgress` and `Size`, `UploadFileWithProgress` takes a callback, and

@@ -16,6 +16,31 @@ type UploadProgress struct {
 	Total int64
 }
 
+// DownloadProgress is how much of one download has arrived.
+type DownloadProgress struct {
+	// Received is the number of body bytes read from the response so far.
+	Received int64
+	// Total is the response's Content-Length, or -1 if it isn't known: the
+	// server didn't send one, or the transport decompressed the body.
+	Total int64
+}
+
+// progressBody reports reads of a response body as DownloadProgress.
+type progressBody struct {
+	io.Reader
+	io.Closer
+}
+
+func newProgressBody(body io.ReadCloser, total int64, fn func(DownloadProgress)) io.ReadCloser {
+	r := newProgressReader(body, total, func(p UploadProgress) {
+		if p.Total >= 0 && p.Sent > p.Total {
+			p.Total = -1 // more than announced: the length says nothing
+		}
+		fn(DownloadProgress{Received: p.Sent, Total: p.Total})
+	})
+	return progressBody{Reader: r, Closer: body}
+}
+
 // UploadMissingProgress is a progress update from [Client.UploadMissing].
 type UploadMissingProgress struct {
 	// Path is the file being sent, as passed in.

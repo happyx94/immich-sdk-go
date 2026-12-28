@@ -160,6 +160,10 @@ Helpers on top of the generated code:
   `io.ReadCloser`. `c.DownloadToFile(ctx, id, path)` writes the original to a temporary file next to `path` and
   renames it into place when complete, so a failed download leaves `path` untouched. A symlink at `path` is
   replaced, not followed.
+- Download progress: `c.DownloadWithProgress`, `c.ThumbnailWithProgress` and `c.DownloadToFileWithProgress` take a
+  `func(immich.DownloadProgress)`. It's called as the body is read, on the reading goroutine, with the bytes received
+  and the `Content-Length` (`Total` is -1 when the server didn't send one or the transport unpacked gzip): at most
+  once per 1% (and at least 256 KiB apart), plus once at the end. A body that's cut short gets no final call (when its length is known or it's chunked).
 
 Auth:
 
