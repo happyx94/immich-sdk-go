@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.8 (2026-12-28)
+
+- `ResumableDownloadOptions` has `SharedLinkKey` and `SharedLinkSlug`, so `ResumableDownload` works through a shared
+  link without an API key, for the original and the playback video, and resumes with `Range` the same way. The link key
+  is not written to the `.part.meta` file. A partial file from a shared-link download of the original is not resumed by
+  a normal one, since the link always gets the edited version.
+
 ## 0.1.7 (2026-12-28)
 
 - `OpenOriginal`, `OpenThumbnail` and `OpenVideoPlayback` return an `AssetMedia` with the body and its ETag,

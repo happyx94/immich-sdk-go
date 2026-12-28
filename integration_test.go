@@ -494,6 +494,44 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("OpenOriginal without credentials: %v", err)
 	}
 
+	// Resumable downloads through the links: cut each one off partway, then
+	// resume it with a Range request, still without credentials.
+	for _, tc := range []struct {
+		name string
+		opts immich.ResumableDownloadOptions
+	}{
+		{"original by link key", immich.ResumableDownloadOptions{SharedLinkKey: keyLink.JSON201.Key}},
+		{"playback by link slug", immich.ResumableDownloadOptions{Video: true, SharedLinkSlug: slug}},
+	} {
+		lcut := &cutTransport{after: 1 << 20}
+		lc, err := immich.NewClient(url, "", immich.WithClient(&http.Client{Transport: lcut}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dest := t.TempDir() + "/shared.mp4"
+		opts := tc.opts
+		if _, err := lc.ResumableDownload(ctx, vup.Id, dest, &opts); err == nil {
+			t.Fatalf("%s: cut-off download succeeded", tc.name)
+		}
+		pst, err := os.Stat(dest + ".part")
+		if err != nil || pst.Size() == 0 || pst.Size() >= int64(len(video)) {
+			t.Fatalf("%s: partial file after the cut: %v", tc.name, err)
+		}
+		n, err := lc.ResumableDownload(ctx, vup.Id, dest, &opts)
+		if err != nil || n != int64(len(video)) {
+			t.Fatalf("%s: resumed download: n=%d err=%v", tc.name, n, err)
+		}
+		if onDisk, err := os.ReadFile(dest); err != nil || !bytes.Equal(onDisk, video) {
+			t.Fatalf("%s: resumed download wrote %d bytes (err %v)", tc.name, len(onDisk), err)
+		}
+		if got := lcut.lastRange(); got != fmt.Sprintf("bytes=%d-", pst.Size()) || lcut.lastStatus() != http.StatusPartialContent {
+			t.Fatalf("%s: resume sent Range %q and got %d, partial file had %d bytes", tc.name, got, lcut.lastStatus(), pst.Size())
+		}
+	}
+	if _, err := public.ResumableDownload(ctx, vup.Id, t.TempDir()+"/denied.mp4", &immich.ResumableDownloadOptions{SharedLinkSlug: slug}); !errors.As(err, &aerr) || aerr.StatusCode != http.StatusNotFound {
+		t.Fatalf("resumable original through a link without downloads: %v", err)
+	}
+
 	del, err := c.DeleteAssetsWithResponse(ctx, immich.AssetBulkDeleteDto{Ids: ids, Force: ptr(true)})
 	must(t, del, err)
 }

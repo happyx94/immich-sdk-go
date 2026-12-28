@@ -25,8 +25,18 @@ type ResumableDownloadOptions struct {
 	// file, as [Client.VideoPlayback] does.
 	Video bool
 	// Edited asks for the edited version of the original, if the asset has
-	// edits. Nil leaves it to the server. Ignored when Video is set.
+	// edits. Nil leaves it to the server. Ignored when Video is set, and in
+	// effect through a shared link, which always gets the edited version.
 	Edited *bool
+	// SharedLinkKey and SharedLinkSlug make the requests as a shared link,
+	// as described for [DownloadOptions]. Immich then serves the edited
+	// version of the original and needs a link that allows downloads for
+	// it. Ranges work the same way, so the download can be resumed through
+	// the link. Empty values send no link. The key goes in the query string,
+	// so a transport error's URL contains it; it is not written to the .meta
+	// file.
+	SharedLinkKey  string
+	SharedLinkSlug string
 	// OnProgress, if set, is called as data arrives, the same way as for
 	// [Client.DownloadWithProgress], except that Received starts at the bytes
 	// already on disk and Total is the size of the whole file (or -1).
@@ -123,6 +133,9 @@ func resumeKey(id openapi_types.UUID, o *ResumableDownloadOptions) string {
 	switch {
 	case o.Video:
 		return id.String() + " playback"
+	case o.SharedLinkKey != "" || o.SharedLinkSlug != "":
+		// A shared link always gets the edited version, whatever Edited says.
+		return id.String() + " original shared"
 	case o.Edited == nil:
 		return id.String() + " original"
 	default:
@@ -168,12 +181,17 @@ func (c *Client) resumeAttempt(ctx context.Context, id openapi_types.UUID, o *Re
 		return nil
 	})
 	var resp *http.Response
+	linkKey, linkSlug := nonEmpty(o.SharedLinkKey), nonEmpty(o.SharedLinkSlug)
 	if o.Video {
-		resp, err = c.PlayAssetVideo(ctx, id, nil, editors...)
+		var params *PlayAssetVideoParams
+		if linkKey != nil || linkSlug != nil {
+			params = &PlayAssetVideoParams{Key: linkKey, Slug: linkSlug}
+		}
+		resp, err = c.PlayAssetVideo(ctx, id, params, editors...)
 	} else {
 		var params *DownloadAssetParams
-		if o.Edited != nil {
-			params = &DownloadAssetParams{Edited: o.Edited}
+		if o.Edited != nil || linkKey != nil || linkSlug != nil {
+			params = &DownloadAssetParams{Edited: o.Edited, Key: linkKey, Slug: linkSlug}
 		}
 		resp, err = c.DownloadAsset(ctx, id, params, editors...)
 	}

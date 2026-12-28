@@ -165,8 +165,9 @@ Helpers on top of the generated code:
 - `c.ResumableDownload(ctx, id, path, opts)` downloads the original (or the playback video with
   `&immich.ResumableDownloadOptions{Video: true}`) and resumes after a failure or cancel. Partial data stays in
   `path.part`, with the ETag in `path.part.meta`, and the next call asks for the rest with `Range` and `If-Range`. If
-  the file changed on the server it starts over, and the final size is checked before `path` is replaced. Call it
-  again with the same path to continue:
+  the file changed on the server it starts over, and the final size is checked before `path` is replaced. Set
+  `SharedLinkKey` or `SharedLinkSlug` to download through a shared link instead of with an API key. Call it again
+  with the same path to continue:
 
   ```go
   for {

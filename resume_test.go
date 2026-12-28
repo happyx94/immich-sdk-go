@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -37,12 +38,14 @@ type rangeServer struct {
 	cuts    int
 	headers []http.Header
 	paths   []string
+	queries []string
 }
 
 func (s *rangeServer) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.headers = append(s.headers, r.Header.Clone())
 	s.paths = append(s.paths, r.URL.Path)
+	s.queries = append(s.queries, r.URL.RawQuery)
 	data, etag, cut := s.data, s.etag, s.cuts > 0
 	if cut {
 		s.cuts--
@@ -71,6 +74,13 @@ func (s *rangeServer) path(i int) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.paths[i]
+}
+
+func (s *rangeServer) query(i int) url.Values {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	q, _ := url.ParseQuery(s.queries[i])
+	return q
 }
 
 func (s *rangeServer) count() int {
@@ -403,5 +413,57 @@ func checkFile(t *testing.T, path string, want []byte) {
 		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s left behind: %v", p, err)
 		}
+	}
+}
+
+func TestResumableDownloadSharedLinkResumes(t *testing.T) {
+	data := resumeData()
+	for _, video := range []bool{false, true} {
+		rs := &rangeServer{data: data, etag: `"s1"`, cuts: 1}
+		srv, _ := newServer(t, rs.serve)
+		c := mustClient(t, srv.URL, testKey)
+		path := filepath.Join(t.TempDir(), "a.mp4")
+		id := openapi_types.UUID{0x5a}
+		opts := &ResumableDownloadOptions{Video: video, SharedLinkKey: "k1"}
+		if _, err := c.ResumableDownload(context.Background(), id, path, opts); err == nil {
+			t.Fatal("cut-off download succeeded")
+		}
+		meta, err := os.ReadFile(path + ".part.meta")
+		if err != nil || bytes.Contains(meta, []byte("k1")) {
+			t.Fatalf("meta %q, err %v", meta, err)
+		}
+		n, err := c.ResumableDownload(context.Background(), id, path, opts)
+		if err != nil || n != int64(len(data)) {
+			t.Fatalf("video=%v: n=%d err=%v", video, n, err)
+		}
+		checkFile(t, path, data)
+		if rs.header(1).Get("Range") == "" || rs.header(1).Get("If-Range") != `"s1"` {
+			t.Errorf("video=%v: second request not a range: %v", video, rs.header(1))
+		}
+		for i := 0; i < 2; i++ {
+			if q := rs.query(i); q.Get("key") != "k1" || q.Has("slug") {
+				t.Errorf("video=%v request %d query = %v", video, i, q)
+			}
+		}
+	}
+}
+
+func TestResumableDownloadSharedLinkSlugAndKey(t *testing.T) {
+	rs := &rangeServer{data: []byte("hello"), etag: `"e"`}
+	srv, _ := newServer(t, rs.serve)
+	c := mustClient(t, srv.URL, testKey)
+	path := filepath.Join(t.TempDir(), "a.jpg")
+	if _, err := c.ResumableDownload(context.Background(), openapi_types.UUID{0x5b}, path, &ResumableDownloadOptions{SharedLinkSlug: "trip", Edited: ptrTo(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if q := rs.query(0); q.Get("slug") != "trip" || q.Has("key") || q.Get("edited") != "false" {
+		t.Errorf("query = %v", q)
+	}
+	// A partial file from a shared-link download is not resumed by a plain one.
+	shared := resumeKey(openapi_types.UUID{0x5b}, &ResumableDownloadOptions{SharedLinkSlug: "trip"})
+	plain := resumeKey(openapi_types.UUID{0x5b}, &ResumableDownloadOptions{})
+	video := resumeKey(openapi_types.UUID{0x5b}, &ResumableDownloadOptions{Video: true, SharedLinkKey: "k"})
+	if shared == plain || video != resumeKey(openapi_types.UUID{0x5b}, &ResumableDownloadOptions{Video: true}) {
+		t.Errorf("keys: shared %q plain %q video %q", shared, plain, video)
 	}
 }
