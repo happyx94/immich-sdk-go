@@ -41,6 +41,8 @@ type fakeLibrary struct {
 	duplicateOnUpload bool
 	// uploadStatus, if set, answers uploads with this status after reading them.
 	uploadStatus int
+	// failUploads answers this many uploads with 500 before going on as usual.
+	failUploads int
 	// allowBroken accepts upload bodies cut off by a cancelled client.
 	allowBroken bool
 
@@ -122,6 +124,12 @@ func (l *fakeLibrary) serve(w http.ResponseWriter, r *http.Request) {
 		if l.uploadStatus != 0 {
 			l.mu.Unlock()
 			jsonHandler(l.uploadStatus, []byte(`{"message":"nope"}`))(w, r)
+			return
+		}
+		if l.failUploads > 0 {
+			l.failUploads--
+			l.mu.Unlock()
+			jsonHandler(500, []byte(`{"message":"nope"}`))(w, r)
 			return
 		}
 		status, code := "created", 201
@@ -612,7 +620,7 @@ func TestUploadHashedRefusesStaleFile(t *testing.T) {
 		t.Error("stale file was sent")
 	})
 	c := mustClient(t, srv.URL, testKey)
-	_, err = c.uploadHashed(context.Background(), hashedFile{path: path, checksum: sum, info: info}, nil)
+	_, err = c.uploadHashed(context.Background(), hashedFile{path: path, checksum: sum, info: info}, nil, nil)
 	var changed *FileChangedError
 	if !errors.As(err, &changed) {
 		t.Errorf("err = %v", err)

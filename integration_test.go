@@ -145,12 +145,19 @@ func TestIntegration(t *testing.T) {
 
 	// UploadMissing skips the file the server has and sends only the new one.
 	newPath := t.TempDir() + "/integration-new.jpg"
-	if err := os.WriteFile(newPath, testJPEG(t), 0o600); err != nil {
+	data2 := testJPEG(t)
+	if err := os.WriteFile(newPath, data2, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	missing, err := c.UploadMissing(ctx, []string{path, newPath}, nil)
+	var last immich.UploadMissingProgress
+	missing, err := c.UploadMissing(ctx, []string{path, newPath}, &immich.UploadMissingOptions{
+		OnProgress: func(p immich.UploadMissingProgress) { last = p },
+	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if newSize := int64(len(data2)); last.Path != newPath || last.Sent != newSize || last.AllSent != newSize || last.AllQueued != newSize {
+		t.Fatalf("last progress = %+v, want %d bytes of %s", last, newSize, newPath)
 	}
 	if missing[0].Status != immich.UploadMissingSkipped || missing[0].AssetID != up.Id {
 		t.Fatalf("UploadMissing on the uploaded file = %+v", missing[0])

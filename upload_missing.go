@@ -62,8 +62,16 @@ type UploadMissingOptions struct {
 	Concurrency int
 	// OnResult, if set, is called once per path as soon as its result is
 	// known, for progress reporting. Calls never overlap, and every result of
-	// a batch comes before any result of the next one.
+	// a batch comes before any result of the next one. If OnProgress is
+	// set, a slow OnResult also holds up the uploads.
 	OnResult func(UploadMissingResult)
+	// OnProgress, if set, is called as files are sent, for progress
+	// reporting: for each upload at most once per 1% of the file (and at
+	// least 256 KiB apart), plus once when the file has been read to the end.
+	// Calls never overlap each other or OnResult calls, so keep both quick: a
+	// slow callback holds up the uploads. A file's progress calls all come
+	// before its result.
+	OnProgress func(UploadMissingProgress)
 }
 
 // UploadRejectedError is returned in [UploadMissingResult.Err] when the bulk
@@ -131,16 +139,24 @@ func (c *Client) uploadMissing(ctx context.Context, paths []string, opts *Upload
 		o.Concurrency = 2
 	}
 
+	var tracker *progressTracker
+	if o.OnProgress != nil {
+		tracker = &progressTracker{fn: o.OnProgress}
+	}
 	results := make([]UploadMissingResult, len(paths))
 	done := make([]bool, len(paths))
 	record := func(i int, r UploadMissingResult) {
 		results[i], done[i] = r, true
 		if o.OnResult != nil {
+			if tracker != nil {
+				tracker.mu.Lock()
+				defer tracker.mu.Unlock()
+			}
 			o.OnResult(r)
 		}
 	}
 
-	c.uploadMissingBatches(ctx, paths, o, hash, record, reqEditors)
+	c.uploadMissingBatches(ctx, paths, o, hash, tracker, record, reqEditors)
 
 	var err error
 	for i, p := range paths {
@@ -183,7 +199,7 @@ type hashFailure struct {
 // uploadMissingBatches runs the batches. While one batch is checked and
 // uploaded, the next one is hashed, so at most two batches are held at once.
 // Results are recorded from this goroutine only, batch by batch.
-func (c *Client) uploadMissingBatches(ctx context.Context, paths []string, o UploadMissingOptions, hash hashFunc, record func(int, UploadMissingResult), reqEditors []RequestEditorFn) {
+func (c *Client) uploadMissingBatches(ctx context.Context, paths []string, o UploadMissingOptions, hash hashFunc, tracker *progressTracker, record func(int, UploadMissingResult), reqEditors []RequestEditorFn) {
 	if len(paths) == 0 {
 		return
 	}
@@ -198,7 +214,7 @@ func (c *Client) uploadMissingBatches(ctx context.Context, paths []string, o Upl
 			next = make(chan hashedBatch, 1)
 			go func() { next <- hashBatch(hashCtx, paths, ns, min(ns+o.BatchSize, len(paths)), hash) }()
 		}
-		c.uploadMissingBatch(ctx, paths, cur, o.Concurrency, record, reqEditors)
+		c.uploadMissingBatch(ctx, paths, cur, o.Concurrency, tracker, record, reqEditors)
 		if next == nil {
 			return
 		}
@@ -236,7 +252,7 @@ func hashBatch(ctx context.Context, paths []string, start, end int, hash hashFun
 	return b
 }
 
-func (c *Client) uploadMissingBatch(ctx context.Context, paths []string, b hashedBatch, concurrency int, record func(int, UploadMissingResult), reqEditors []RequestEditorFn) {
+func (c *Client) uploadMissingBatch(ctx context.Context, paths []string, b hashedBatch, concurrency int, tracker *progressTracker, record func(int, UploadMissingResult), reqEditors []RequestEditorFn) {
 	fail := func(i int, checksum string, err error) {
 		record(i, UploadMissingResult{Path: paths[i], Checksum: checksum, Status: UploadMissingFailed, Err: err})
 	}
@@ -308,6 +324,13 @@ func (c *Client) uploadMissingBatch(ctx context.Context, paths []string, b hashe
 		}
 	}
 
+	// One upload per group, so each group's size counts once.
+	var queued int64
+	for _, g := range toUpload {
+		queued += g[0].info.Size()
+	}
+	tracker.queue(queued)
+
 	// Upload, concurrency groups at a time. Results are recorded from this
 	// goroutine so OnResult calls never overlap.
 	type groupResult struct {
@@ -322,16 +345,22 @@ func (c *Client) uploadMissingBatch(ctx context.Context, paths []string, b hashe
 		go func() {
 			defer wg.Done()
 			for group := range jobs {
-				out <- groupResult{group, c.uploadGroup(ctx, group, reqEditors)}
+				out <- groupResult{group, c.uploadGroup(ctx, group, tracker, reqEditors)}
 			}
 		}()
 	}
 	go func() {
 		defer close(jobs)
-		for _, g := range toUpload {
+		for i, g := range toUpload {
 			select {
 			case jobs <- g:
 			case <-ctx.Done():
+				// Groups that never started won't be sent.
+				var left int64
+				for _, g := range toUpload[i:] {
+					left += g[0].info.Size()
+				}
+				tracker.queue(-left)
 				return
 			}
 		}
@@ -354,8 +383,17 @@ func (c *Client) uploadMissingBatch(ctx context.Context, paths []string, b hashe
 // reports the others as skipped. If a copy can't be read or changed since it
 // was hashed, the next copy is tried. Any other error fails the whole group,
 // since sending the same bytes again would most likely fail the same way.
-func (c *Client) uploadGroup(ctx context.Context, group []hashedFile, reqEditors []RequestEditorFn) []UploadMissingResult {
+//
+// For progress, the group counts as one file of the first copy's size: it is
+// taken out of AllQueued only when no copy got through.
+func (c *Client) uploadGroup(ctx context.Context, group []hashedFile, tracker *progressTracker, reqEditors []RequestEditorFn) []UploadMissingResult {
 	results := make([]UploadMissingResult, len(group))
+	sent := false
+	defer func() {
+		if !sent {
+			tracker.queue(-group[0].info.Size())
+		}
+	}()
 	for i, f := range group {
 		if err := ctx.Err(); err != nil {
 			for j := i; j < len(group); j++ {
@@ -363,8 +401,10 @@ func (c *Client) uploadGroup(ctx context.Context, group []hashedFile, reqEditors
 			}
 			return results
 		}
-		res, err := c.uploadHashed(ctx, f, reqEditors)
+		report, undo := tracker.attempt(f.path)
+		res, err := c.uploadHashed(ctx, f, report, reqEditors)
 		if err != nil {
+			undo()
 			results[i] = UploadMissingResult{Path: f.path, Checksum: f.checksum, Status: UploadMissingFailed, Err: err}
 			if localFileError(err) {
 				continue
@@ -374,6 +414,7 @@ func (c *Client) uploadGroup(ctx context.Context, group []hashedFile, reqEditors
 			}
 			return results
 		}
+		sent = true
 		// A duplicate here means someone else uploaded the same file after the check.
 		status := UploadMissingUploaded
 		if res.Status == AssetMediaStatusDuplicate {
@@ -422,8 +463,9 @@ func hashFile(ctx context.Context, path string) (string, os.FileInfo, error) {
 }
 
 // uploadHashed uploads a file hashed by hashFile, refusing it if it changed
-// since.
-func (c *Client) uploadHashed(ctx context.Context, hf hashedFile, reqEditors []RequestEditorFn) (*AssetMediaResponseDto, error) {
+// since. onProgress, if set, gets the file's progress with Total set to its
+// size.
+func (c *Client) uploadHashed(ctx context.Context, hf hashedFile, onProgress func(UploadProgress), reqEditors []RequestEditorFn) (*AssetMediaResponseDto, error) {
 	f, err := os.Open(hf.path)
 	if err != nil {
 		return nil, err
@@ -436,8 +478,12 @@ func (c *Client) uploadHashed(ctx context.Context, hf hashedFile, reqEditors []R
 	if !unchanged(hf.info, info) {
 		return nil, &FileChangedError{Path: hf.path}
 	}
+	var data io.Reader = &exactReader{r: f, left: info.Size(), path: hf.path}
+	if onProgress != nil {
+		data = newProgressReader(data, info.Size(), onProgress)
+	}
 	return c.Upload(ctx, UploadRequest{
-		Data:           &exactReader{r: f, left: info.Size(), path: hf.path},
+		Data:           data,
 		Filename:       filepath.Base(hf.path),
 		FileCreatedAt:  info.ModTime(),
 		FileModifiedAt: info.ModTime(),

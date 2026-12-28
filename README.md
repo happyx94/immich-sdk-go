@@ -34,6 +34,7 @@ usually work since Immich rarely removes fields.
 | 0.1.1 | v4.0.1 |
 | 0.1.2 | v4.0.1 |
 | 0.1.3 | v4.0.1 |
+| 0.1.4 | v4.0.1 |
 
 The version is also in code: `immich.ImmichVersion`.
 
@@ -135,6 +136,18 @@ Helpers on top of the generated code:
   next batch is hashed while the current one uploads. Each
   path gets a result with status `UploadMissingUploaded`, `UploadMissingSkipped` (with the existing asset ID) or
   `UploadMissingFailed` (with the error). A file that changes after it was hashed fails with `*FileChangedError`.
+- Upload progress: set `OnProgress` on `UploadRequest` or `UploadMissingOptions`, or call
+  `c.UploadFileWithProgress(ctx, path, fn)`. It reports bytes sent per file, at most once per 1% of the file (and at
+  least 256 KiB apart) plus once at the end. `UploadMissing` also gives running totals for the whole call.
+
+  ```go
+  res, err := c.UploadMissing(ctx, paths, &immich.UploadMissingOptions{
+  	OnProgress: func(p immich.UploadMissingProgress) {
+  		fmt.Printf("%s %d/%d, all %d/%d\n", p.Path, p.Sent, p.Total, p.AllSent, p.AllQueued)
+  	},
+  })
+  ```
+
 - `c.SearchAssetPages(ctx, filter)` and `c.SearchSmartPages(ctx, query)` return search results one page at a time
   as an iterator, fetching the next page as you loop. They follow both ways Immich pages: `nextCursor` for requests
   with `Filter`, `OrderBy` or `Cursor` set, and page numbers for the older flat fields. `c.SearchAll` and

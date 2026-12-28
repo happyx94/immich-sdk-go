@@ -56,6 +56,17 @@ type UploadRequest struct {
 	Sidecar io.Reader
 	// Metadata is a list of asset metadata items, sent as JSON. Optional.
 	Metadata []AssetMetadataUpsertItemDto
+	// Size is the length of Data in bytes. It is only used for progress, as
+	// UploadProgress.Total; zero or less means unknown (Total is then -1).
+	// Optional.
+	Size int64
+	// OnProgress, if set, is called as Data is sent, for progress reporting:
+	// at most once per 1% of Size (and at least 256 KiB apart), plus once when
+	// Data has been read to the end. It counts the bytes of Data handed to
+	// the request, which runs a little ahead of the network (by about the
+	// size of the OS send buffers); the sidecar and the form fields are not counted. Calls never
+	// overlap, and all of them happen before Upload returns. Optional.
+	OnProgress func(UploadProgress)
 }
 
 // Upload uploads one file as a new asset.
@@ -76,6 +87,13 @@ func (c *Client) Upload(ctx context.Context, req UploadRequest, reqEditors ...Re
 	}
 	if req.FileModifiedAt.IsZero() {
 		req.FileModifiedAt = now
+	}
+	if req.OnProgress != nil {
+		total := req.Size
+		if total <= 0 {
+			total = -1
+		}
+		req.Data = newProgressReader(req.Data, total, req.OnProgress)
 	}
 
 	pr, pw := io.Pipe()
@@ -182,7 +200,19 @@ func (c *Client) UploadFile(ctx context.Context, path string, reqEditors ...Requ
 	if err != nil {
 		return nil, err
 	}
-	return c.uploadHashed(ctx, hashedFile{path: path, checksum: sum, info: info}, reqEditors)
+	return c.uploadHashed(ctx, hashedFile{path: path, checksum: sum, info: info}, nil, reqEditors)
+}
+
+// UploadFileWithProgress is [Client.UploadFile] with a progress callback.
+// onProgress is called as the file is sent, the same way as
+// [UploadRequest.OnProgress], with Total set to the file size. Hashing the
+// file first is not reported.
+func (c *Client) UploadFileWithProgress(ctx context.Context, path string, onProgress func(UploadProgress), reqEditors ...RequestEditorFn) (*AssetMediaResponseDto, error) {
+	sum, info, err := hashFile(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return c.uploadHashed(ctx, hashedFile{path: path, checksum: sum, info: info}, onProgress, reqEditors)
 }
 
 // Download returns the original file of an asset. The caller must close the

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.4 (2026-12-27)
+
+- Upload progress. `UploadRequest` has `OnProgress` and `Size`, `UploadFileWithProgress` takes a callback, and
+  `UploadMissingOptions` has `OnProgress`.
+- Each upload reports the file bytes sent so far, counted as the streamed body is read: at most once per 1% of the
+  file (and at least 256 KiB apart), plus once at the end.
+- `UploadMissing` updates also carry `AllSent` and `AllQueued` for the whole call. The queued total grows as each
+  batch is checked, and a failed upload's bytes are taken back out. Progress and `OnResult` calls never overlap, and
+  all of them happen before the call returns.
+
 ## 0.1.3 (2026-12-27)
 
 - `UploadMissing` hashes the next batch while the current one is checked and uploaded, so reading files and
