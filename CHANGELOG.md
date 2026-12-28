@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.6 (2026-12-28)
+
+- `VideoPlayback` and `VideoPlaybackWithProgress` stream an asset's playback video (`/assets/{id}/video/playback`):
+  the transcoded version if Immich made one, otherwise the original. Progress works the same as for `Download`.
+- `ResumableDownload` writes the original, or the playback video with `Video: true`, to a file and picks up where an
+  earlier call stopped. Data goes to `path.part` and the response's ETag to `path.part.meta`; the next call sends
+  `Range` with `If-Range`. A 206 that lines up is appended, a 200 (the file changed, or the range was ignored) starts
+  over, and the final size is checked before the rename. A failed download is only kept when the server sent an ETag
+  or Last-Modified. Progress counts the bytes already on disk.
+
 ## 0.1.5 (2026-12-28)
 
 - Download progress. New `DownloadWithProgress`, `ThumbnailWithProgress` and `DownloadToFileWithProgress` take a

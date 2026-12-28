@@ -164,6 +164,24 @@ Helpers on top of the generated code:
   `func(immich.DownloadProgress)`. It's called as the body is read, on the reading goroutine, with the bytes received
   and the `Content-Length` (`Total` is -1 when the server didn't send one or the transport unpacked gzip): at most
   once per 1% (and at least 256 KiB apart), plus once at the end. A body that's cut short gets no final call (when its length is known or it's chunked).
+- `c.VideoPlayback(ctx, id)` and `c.VideoPlaybackWithProgress` stream a video's playback version (transcoded if
+  Immich made one, else the original). A photo gives a 404 `*immich.APIError`.
+- `c.ResumableDownload(ctx, id, path, opts)` downloads the original (or the playback video with
+  `&immich.ResumableDownloadOptions{Video: true}`) and resumes after a failure or cancel. Partial data stays in
+  `path.part`, with the ETag in `path.part.meta`, and the next call asks for the rest with `Range` and `If-Range`. If
+  the file changed on the server it starts over, and the final size is checked before `path` is replaced. Call it
+  again with the same path to continue:
+
+  ```go
+  for {
+      _, err := c.ResumableDownload(ctx, id, "clip.mp4", &immich.ResumableDownloadOptions{Video: true})
+      var apiErr *immich.APIError
+      if err == nil || ctx.Err() != nil || errors.As(err, &apiErr) {
+          break
+      }
+      time.Sleep(5 * time.Second)
+  }
+  ```
 
 Auth:
 

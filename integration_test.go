@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -24,6 +25,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -313,8 +315,141 @@ func TestIntegration(t *testing.T) {
 		t.Fatal("no thumbnail after 90s")
 	}
 
+	// A video, for playback and resumable downloads. The bytes are random, so
+	// Immich can't transcode it and playback serves the original file.
+	video := make([]byte, 3<<20+517)
+	if _, err := rand.Read(video); err != nil {
+		t.Fatal(err)
+	}
+	videoPath := t.TempDir() + "/integration.mp4"
+	if err := os.WriteFile(videoPath, video, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vup, err := c.UploadFile(ctx, videoPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids = append(ids, vup.Id)
+
+	var vcalls []immich.DownloadProgress
+	vbody, err := c.VideoPlaybackWithProgress(ctx, vup.Id, func(p immich.DownloadProgress) { vcalls = append(vcalls, p) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	played, err := io.ReadAll(vbody)
+	vbody.Close()
+	if err != nil || !bytes.Equal(played, video) {
+		t.Fatalf("playback: %d bytes (err %v), uploaded %d", len(played), err, len(video))
+	}
+	if len(vcalls) == 0 || vcalls[len(vcalls)-1].Received != int64(len(video)) {
+		t.Fatalf("playback progress %+v", vcalls)
+	}
+	var perr *immich.APIError
+	if b, err := c.VideoPlayback(ctx, up.Id); err == nil {
+		b.Close()
+		t.Fatal("playback of a photo succeeded")
+	} else if !errors.As(err, &perr) || perr.StatusCode != http.StatusNotFound {
+		t.Fatalf("playback of a photo: %v", err)
+	}
+
+	vdest := t.TempDir() + "/playback.mp4"
+	if n, err := c.ResumableDownload(ctx, vup.Id, vdest, &immich.ResumableDownloadOptions{Video: true}); err != nil || n != int64(len(video)) {
+		t.Fatalf("ResumableDownload video: n=%d err=%v", n, err)
+	}
+	if onDisk, err := os.ReadFile(vdest); err != nil || !bytes.Equal(onDisk, video) {
+		t.Fatalf("ResumableDownload video wrote %d bytes (err %v)", len(onDisk), err)
+	}
+
+	// Cut the first download of the original off partway, then resume it.
+	cut := &cutTransport{after: 1 << 20}
+	cc, err := immich.NewClient(url, key.JSON201.Secret, immich.WithClient(&http.Client{Transport: cut}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	odest := t.TempDir() + "/resumed.mp4"
+	if _, err := cc.ResumableDownload(ctx, vup.Id, odest, nil); err == nil {
+		t.Fatal("cut-off download succeeded")
+	}
+	st, err := os.Stat(odest + ".part")
+	if err != nil || st.Size() < 1<<20 || st.Size() >= int64(len(video)) {
+		t.Fatalf("partial file after the cut: %v", err)
+	}
+	var rcalls []immich.DownloadProgress
+	n, err = cc.ResumableDownload(ctx, vup.Id, odest, &immich.ResumableDownloadOptions{
+		OnProgress: func(p immich.DownloadProgress) { rcalls = append(rcalls, p) },
+	})
+	if err != nil || n != int64(len(video)) {
+		t.Fatalf("resumed download: n=%d err=%v", n, err)
+	}
+	if onDisk, err := os.ReadFile(odest); err != nil || !bytes.Equal(onDisk, video) {
+		t.Fatalf("resumed download wrote %d bytes (err %v)", len(onDisk), err)
+	}
+	if got := cut.lastRange(); got != fmt.Sprintf("bytes=%d-", st.Size()) {
+		t.Fatalf("resume sent Range %q, partial file had %d bytes", got, st.Size())
+	}
+	if cut.lastStatus() != http.StatusPartialContent {
+		t.Fatalf("resume got status %d, want 206", cut.lastStatus())
+	}
+	if len(rcalls) == 0 || rcalls[0].Received <= st.Size() || rcalls[len(rcalls)-1] != (immich.DownloadProgress{Received: n, Total: n}) {
+		t.Fatalf("resume progress %+v", rcalls)
+	}
+
 	del, err := c.DeleteAssetsWithResponse(ctx, immich.AssetBulkDeleteDto{Ids: ids, Force: ptr(true)})
 	must(t, del, err)
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// cutTransport cuts off the first response body after `after` bytes, and
+// records the Range header and status of the last request.
+type cutTransport struct {
+	mu     sync.Mutex
+	after  int64
+	done   bool
+	rng    string
+	status int
+}
+
+func (c *cutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rng, c.status = req.Header.Get("Range"), resp.StatusCode
+	if !c.done && resp.StatusCode == http.StatusOK {
+		c.done = true
+		resp.Body = &cutBody{ReadCloser: resp.Body, left: c.after}
+	}
+	return resp, nil
+}
+
+func (c *cutTransport) lastRange() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rng
+}
+
+func (c *cutTransport) lastStatus() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.status
+}
+
+type cutBody struct {
+	io.ReadCloser
+	left int64
+}
+
+func (b *cutBody) Read(p []byte) (int, error) {
+	if b.left <= 0 {
+		return 0, io.ErrUnexpectedEOF
+	}
+	if int64(len(p)) > b.left {
+		p = p[:b.left]
+	}
+	n, err := b.ReadCloser.Read(p)
+	b.left -= int64(n)
+	return n, err
+}

@@ -256,6 +256,22 @@ func (c *Client) ThumbnailWithProgress(ctx context.Context, id openapi_types.UUI
 	return streamBodyProgress(resp, err, onProgress)
 }
 
+// VideoPlayback returns an asset's playback video: the version Immich
+// transcoded for playback if it made one, otherwise the original file. It
+// fails with a 404 [*APIError] for an asset that isn't a video. The caller
+// must close the returned body. Use [Client.ResumableDownload] with Video set
+// to write it to a file.
+func (c *Client) VideoPlayback(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (io.ReadCloser, error) {
+	return streamBody(c.PlayAssetVideo(ctx, id, nil, reqEditors...))
+}
+
+// VideoPlaybackWithProgress is [Client.VideoPlayback] with a progress
+// callback, called as described for [Client.DownloadWithProgress].
+func (c *Client) VideoPlaybackWithProgress(ctx context.Context, id openapi_types.UUID, onProgress func(DownloadProgress), reqEditors ...RequestEditorFn) (io.ReadCloser, error) {
+	resp, err := c.PlayAssetVideo(ctx, id, nil, reqEditors...)
+	return streamBodyProgress(resp, err, onProgress)
+}
+
 // streamBodyProgress is streamBody with the body wrapped to report progress
 // to fn, if fn is set.
 func streamBodyProgress(resp *http.Response, err error, fn func(DownloadProgress)) (io.ReadCloser, error) {

@@ -75,8 +75,15 @@ type progressReader struct {
 }
 
 func newProgressReader(r io.Reader, total int64, fn func(UploadProgress)) *progressReader {
+	return newProgressReaderFrom(r, 0, total, fn)
+}
+
+// newProgressReaderFrom is newProgressReader for a stream that continues
+// after offset bytes that arrived earlier. Sent counts them too, and total is
+// the size including them.
+func newProgressReaderFrom(r io.Reader, offset, total int64, fn func(UploadProgress)) *progressReader {
 	step := max(total/100, minProgressStep)
-	return &progressReader{r: r, total: total, last: -1, step: step, fn: fn}
+	return &progressReader{r: r, total: total, sent: offset, last: -1, step: step, fn: fn}
 }
 
 func (p *progressReader) Read(b []byte) (int, error) {

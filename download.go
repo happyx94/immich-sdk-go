@@ -39,18 +39,8 @@ func (c *Client) DownloadToFileWithProgress(ctx context.Context, id openapi_type
 }
 
 func (c *Client) downloadToFile(ctx context.Context, id openapi_types.UUID, path string, onProgress func(DownloadProgress), reqEditors ...RequestEditorFn) (n int64, err error) {
-	var keepMode fs.FileMode
-	replacing := false
-	if st, err := os.Lstat(path); err == nil {
-		switch {
-		case st.Mode().IsRegular():
-			keepMode, replacing = st.Mode().Perm(), true
-		case st.Mode()&fs.ModeSymlink != 0:
-			// Replaced by a new file; the link target is left alone.
-		default:
-			return 0, &fs.PathError{Op: "download", Path: path, Err: errors.New("not a regular file")}
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	keepMode, replacing, err := checkDestination(path)
+	if err != nil {
 		return 0, err
 	}
 
@@ -91,6 +81,25 @@ func (c *Client) downloadToFile(ctx context.Context, id openapi_types.UUID, path
 		return n, err
 	}
 	return n, nil
+}
+
+// checkDestination checks that path is a regular file, a symlink or nothing,
+// and returns the mode to keep when a regular file is replaced.
+func checkDestination(path string) (keepMode fs.FileMode, replacing bool, err error) {
+	st, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return 0, false, nil
+	case err != nil:
+		return 0, false, err
+	case st.Mode().IsRegular():
+		return st.Mode().Perm(), true, nil
+	case st.Mode()&fs.ModeSymlink != 0:
+		// Replaced by a new file; the link target is left alone.
+		return 0, false, nil
+	default:
+		return 0, false, &fs.PathError{Op: "download", Path: path, Err: errors.New("not a regular file")}
+	}
 }
 
 // createTemp makes an empty file next to path. Unlike os.CreateTemp it uses
