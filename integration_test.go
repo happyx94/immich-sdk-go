@@ -478,18 +478,20 @@ func TestIntegration(t *testing.T) {
 	if m, err := public.OpenOriginal(ctx, up.Id, bySlug); err == nil {
 		m.Body.Close()
 		t.Fatal("original through a link without downloads succeeded")
-	} else if !errors.As(err, &aerr) || aerr.StatusCode != http.StatusBadRequest {
+	} else if !errors.As(err, &aerr) || aerr.StatusCode != http.StatusNotFound {
 		t.Fatalf("original through a link without downloads: %v", err)
 	}
 	if m, err := public.OpenOriginal(ctx, up2.Id, byKey); err == nil {
 		m.Body.Close()
 		t.Fatal("asset outside the link succeeded")
-	} else if !errors.As(err, &aerr) || aerr.StatusCode != http.StatusBadRequest {
+	} else if !errors.As(err, &aerr) || aerr.StatusCode != http.StatusNotFound {
 		t.Fatalf("asset outside the link: %v", err)
 	}
 	if m, err := public.OpenOriginal(ctx, up.Id, nil); err == nil {
 		m.Body.Close()
 		t.Fatal("OpenOriginal without credentials succeeded")
+	} else if !errors.As(err, &aerr) || aerr.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("OpenOriginal without credentials: %v", err)
 	}
 
 	del, err := c.DeleteAssetsWithResponse(ctx, immich.AssetBulkDeleteDto{Ids: ids, Force: ptr(true)})
