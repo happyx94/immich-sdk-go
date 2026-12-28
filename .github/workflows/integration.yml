@@ -42,15 +42,9 @@ jobs:
             [ "$i" = 3 ] && exit 1
             sleep 15
           done
-          for i in $(seq 1 90); do
-            if curl -fs http://127.0.0.1:2283/api/server/ping >/dev/null; then
-              echo "Immich $TAG is up"
-              exit 0
-            fi
-            sleep 2
-          done
-          docker compose logs --tail 100
-          exit 1
+          bash "$GITHUB_WORKSPACE/.github/scripts/wait-for-service.sh" http://127.0.0.1:2283/api/server/ping immich_server 300 \
+            || { docker compose logs --tail 100 database redis; exit 1; }
+          echo "Immich $TAG is up"
 
       - name: Test
         env:
