@@ -25,6 +25,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -392,6 +393,103 @@ func TestIntegration(t *testing.T) {
 	}
 	if len(rcalls) == 0 || rcalls[0].Received <= st.Size() || rcalls[len(rcalls)-1] != (immich.DownloadProgress{Received: n, Total: n}) {
 		t.Fatalf("resume progress %+v", rcalls)
+	}
+
+	// Open* with an ETag: the same version answers 304.
+	var nm *immich.NotModifiedError
+	om, err := c.OpenOriginal(ctx, up.Id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(om.Body); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("OpenOriginal: %d bytes (err %v)", len(got), err)
+	}
+	om.Body.Close()
+	if om.ETag == "" || !strings.HasSuffix(om.FileName, ".jpg") || (om.ContentLength != int64(len(data)) && om.ContentLength != -1) || om.LastModified.IsZero() {
+		t.Fatalf("OpenOriginal media = %+v", *om)
+	}
+	if m, err := c.OpenOriginal(ctx, up.Id, &immich.DownloadOptions{IfNoneMatch: om.ETag}); !errors.As(err, &nm) {
+		if m != nil {
+			m.Body.Close()
+		}
+		t.Fatalf("OpenOriginal with its own ETag: %v, want NotModifiedError", err)
+	}
+	// An asset without edits serves the original when asked for the edited version.
+	if m, err := c.OpenOriginal(ctx, up.Id, &immich.DownloadOptions{Edited: ptr(true), IfNoneMatch: `"stale"`}); err != nil {
+		t.Fatalf("OpenOriginal edited: %v", err)
+	} else if got, _ := io.ReadAll(m.Body); !bytes.Equal(got, data) {
+		m.Body.Close()
+		t.Fatalf("OpenOriginal edited: %d bytes", len(got))
+	} else {
+		m.Body.Close()
+	}
+	tm, err := c.OpenThumbnail(ctx, up.Id, immich.AssetMediaSizeThumbnail, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := io.ReadAll(tm.Body); !bytes.Equal(got, thumb) || tm.ETag == "" || !strings.HasPrefix(tm.FileName, "integration_thumbnail.") || !strings.HasPrefix(tm.ContentType, "image/") {
+		t.Fatalf("OpenThumbnail: %d bytes, media %+v", len(got), *tm)
+	}
+	tm.Body.Close()
+	if _, err := c.OpenThumbnail(ctx, up.Id, immich.AssetMediaSizeThumbnail, &immich.DownloadOptions{IfNoneMatch: tm.ETag}); !errors.As(err, &nm) {
+		t.Fatalf("OpenThumbnail with its own ETag: %v, want NotModifiedError", err)
+	}
+
+	// Shared links: one by key that allows downloads, one by slug that doesn't.
+	// The client without credentials gets in only through them.
+	slug := fmt.Sprintf("sdk-go-%d", time.Now().UnixNano())
+	linkAssets := []immich.UUID{up.Id, vup.Id}
+	keyLink, err := c.CreateSharedLinkWithResponse(ctx, immich.SharedLinkCreateDto{
+		Type: immich.SharedLinkTypeINDIVIDUAL, AssetIds: &linkAssets, AllowDownload: ptr(true),
+	})
+	must(t, keyLink, err)
+	defer func() { _, _ = c.RemoveSharedLinkWithResponse(context.Background(), keyLink.JSON201.Id) }()
+	slugLink, err := c.CreateSharedLinkWithResponse(ctx, immich.SharedLinkCreateDto{
+		Type: immich.SharedLinkTypeINDIVIDUAL, AssetIds: &linkAssets, AllowDownload: ptr(false),
+		Slug: nullable.NewNullableWithValue(slug),
+	})
+	must(t, slugLink, err)
+	defer func() { _, _ = c.RemoveSharedLinkWithResponse(context.Background(), slugLink.JSON201.Id) }()
+
+	byKey := &immich.DownloadOptions{SharedLinkKey: keyLink.JSON201.Key}
+	bySlug := &immich.DownloadOptions{SharedLinkSlug: slug}
+	if m, err := public.OpenOriginal(ctx, up.Id, byKey); err != nil {
+		t.Fatalf("OpenOriginal by link key: %v", err)
+	} else if got, _ := io.ReadAll(m.Body); !bytes.Equal(got, data) {
+		m.Body.Close()
+		t.Fatalf("OpenOriginal by link key: %d bytes", len(got))
+	} else {
+		m.Body.Close()
+	}
+	if m, err := public.OpenVideoPlayback(ctx, vup.Id, bySlug); err != nil {
+		t.Fatalf("OpenVideoPlayback by link slug: %v", err)
+	} else if got, _ := io.ReadAll(m.Body); !bytes.Equal(got, video) {
+		m.Body.Close()
+		t.Fatalf("OpenVideoPlayback by link slug: %d bytes", len(got))
+	} else {
+		m.Body.Close()
+	}
+	if m, err := public.OpenThumbnail(ctx, up.Id, immich.AssetMediaSizeThumbnail, bySlug); err != nil {
+		t.Fatalf("OpenThumbnail by link slug: %v", err)
+	} else {
+		m.Body.Close()
+	}
+	var aerr *immich.APIError
+	if m, err := public.OpenOriginal(ctx, up.Id, bySlug); err == nil {
+		m.Body.Close()
+		t.Fatal("original through a link without downloads succeeded")
+	} else if !errors.As(err, &aerr) || aerr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("original through a link without downloads: %v", err)
+	}
+	if m, err := public.OpenOriginal(ctx, up2.Id, byKey); err == nil {
+		m.Body.Close()
+		t.Fatal("asset outside the link succeeded")
+	} else if !errors.As(err, &aerr) || aerr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("asset outside the link: %v", err)
+	}
+	if m, err := public.OpenOriginal(ctx, up.Id, nil); err == nil {
+		m.Body.Close()
+		t.Fatal("OpenOriginal without credentials succeeded")
 	}
 
 	del, err := c.DeleteAssetsWithResponse(ctx, immich.AssetBulkDeleteDto{Ids: ids, Force: ptr(true)})

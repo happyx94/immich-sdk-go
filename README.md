@@ -30,11 +30,7 @@ usually work since Immich rarely removes fields.
 
 | immich-sdk-go | Immich API |
 | --- | --- |
-| 0.1.0 | v4.0.1 |
-| 0.1.1 | v4.0.1 |
-| 0.1.2 | v4.0.1 |
-| 0.1.3 | v4.0.1 |
-| 0.1.4 | v4.0.1 |
+| 0.1.0 to 0.1.7 | v4.0.1 |
 
 The version is also in code: `immich.ImmichVersion`.
 
@@ -180,6 +176,25 @@ Helpers on top of the generated code:
           break
       }
       time.Sleep(5 * time.Second)
+  }
+  ```
+
+- `c.OpenOriginal`, `c.OpenThumbnail` and `c.OpenVideoPlayback` take `*immich.DownloadOptions` and return an
+  `*immich.AssetMedia`: the body plus its ETag, Content-Type, length, Last-Modified and file name. Options cover the
+  edited version, a shared link (`SharedLinkKey` or `SharedLinkSlug`, so no API key is needed), progress, and
+  `IfNoneMatch` for caching: if the file is unchanged you get an `*immich.NotModifiedError` instead of a body.
+
+  ```go
+  m, err := c.OpenThumbnail(ctx, id, immich.AssetMediaSizePreview, &immich.DownloadOptions{IfNoneMatch: cachedETag})
+  var nm *immich.NotModifiedError
+  switch {
+  case errors.As(err, &nm):
+      // use the cached copy
+  case err != nil:
+      return err
+  default:
+      defer m.Body.Close()
+      // read m.Body, keep m.ETag
   }
   ```
 

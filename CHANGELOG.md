@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.7 (2026-12-28)
+
+- `OpenOriginal`, `OpenThumbnail` and `OpenVideoPlayback` return an `AssetMedia` with the body and its ETag,
+  Content-Type, Content-Length, Last-Modified and file name (from Content-Disposition).
+- They take `DownloadOptions`: `Edited` (original and thumbnail), `SharedLinkKey` or `SharedLinkSlug` to fetch through a
+  shared link without an API key, `OnProgress`, and `IfNoneMatch`. When the ETag still matches, the server answers 304
+  and the call returns `*NotModifiedError`.
+- The existing download methods are unchanged.
+
 ## 0.1.6 (2026-12-28)
 
 - `VideoPlayback` and `VideoPlaybackWithProgress` stream an asset's playback video (`/assets/{id}/video/playback`):
