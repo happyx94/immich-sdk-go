@@ -32,9 +32,8 @@ type ResumableDownloadOptions struct {
 	// as described for [DownloadOptions]. Immich then serves the edited
 	// version of the original and needs a link that allows downloads for
 	// it. Ranges work the same way, so the download can be resumed through
-	// the link. Empty values send no link. The key goes in the query string,
-	// so a transport error's URL contains it; it is not written to the .meta
-	// file.
+	// the link. Empty values send no link. The key goes in the query string;
+	// it is hidden in transport errors and not written to the .meta file.
 	SharedLinkKey  string
 	SharedLinkSlug string
 	// OnProgress, if set, is called as data arrives, the same way as for

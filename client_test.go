@@ -265,7 +265,7 @@ func TestTransportUpgradeKeepsCredentials(t *testing.T) {
 			req.Header.Set("X-Trace", "abc")
 			return nil
 		}))
-	tr := c.ClientInterface.(*RawClient).Client.(*http.Client).Transport
+	tr := c.ClientInterface.(*RawClient).Client.(redactingDoer).hc.Transport
 	for _, tt := range []struct {
 		url  string
 		want bool

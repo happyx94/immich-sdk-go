@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.9 (2026-12-28)
+
+- Transport errors no longer show a shared link's key or slug. `http.Client` puts the full request URL in its
+  errors (`Get "https://.../original?key=...": dial tcp ...`); the client now replaces the `key` and `slug` values
+  with `REDACTED`. The error is still a `*url.Error` and wraps the same cause.
+- The `Client` field of the embedded `RawClient` is now a small wrapper around your `*http.Client` rather than the
+  `*http.Client` itself. Configure the HTTP client with `WithClient` as before.
+
 ## 0.1.8 (2026-12-28)
 
 - `ResumableDownloadOptions` has `SharedLinkKey` and `SharedLinkSlug`, so `ResumableDownload` works through a shared

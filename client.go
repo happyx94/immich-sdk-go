@@ -125,7 +125,7 @@ func NewClient(baseURL, apiKey string, opts ...Option) (*Client, error) {
 	}
 	hc.Transport = t
 
-	cwr, err := NewClientWithResponses(u.String(), WithHTTPClient(hc))
+	cwr, err := NewClientWithResponses(u.String(), WithHTTPClient(redactingDoer{hc}))
 	if err != nil {
 		return nil, err
 	}
