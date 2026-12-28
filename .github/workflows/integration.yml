@@ -32,11 +32,16 @@ jobs:
         run: |
           TAG="$(cat spec/IMMICH_VERSION)"
           mkdir -p "$RUNNER_TEMP/immich" && cd "$RUNNER_TEMP/immich"
-          curl -fsSL -o docker-compose.yml "https://github.com/immich-app/immich/releases/download/$TAG/docker-compose.yml"
-          curl -fsSL -o .env "https://github.com/immich-app/immich/releases/download/$TAG/example.env"
+          # Downloads and image pulls are retried: a one-off network blip should not fail the run.
+          curl -fsSL --retry 5 --retry-all-errors -o docker-compose.yml "https://github.com/immich-app/immich/releases/download/$TAG/docker-compose.yml"
+          curl -fsSL --retry 5 --retry-all-errors -o .env "https://github.com/immich-app/immich/releases/download/$TAG/example.env"
           sed -i "s/^IMMICH_VERSION=.*/IMMICH_VERSION=$TAG/" .env
           # Machine learning is not needed for these tests and its image is large.
-          docker compose up -d --quiet-pull immich-server redis database
+          for i in 1 2 3; do
+            docker compose up -d --quiet-pull immich-server redis database && break
+            [ "$i" = 3 ] && exit 1
+            sleep 15
+          done
           for i in $(seq 1 90); do
             if curl -fs http://127.0.0.1:2283/api/server/ping >/dev/null; then
               echo "Immich $TAG is up"
