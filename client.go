@@ -5,7 +5,6 @@ package immich
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"runtime/debug"
@@ -139,17 +138,19 @@ func (c *Client) BaseURL() string { return c.baseURL }
 func normalizeBaseURL(raw string) (*url.URL, error) {
 	s := strings.TrimSpace(raw)
 	u, err := url.Parse(s)
+	// None of these errors show the URL: it can hold a password, and a malformed one keeps it where Redacted
+	// can't find it.
 	if err != nil {
-		return nil, fmt.Errorf("immich: invalid base URL: %w", err)
+		return nil, errors.New("immich: invalid base URL")
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("immich: base URL %q must start with http:// or https://", raw)
+		return nil, errors.New("immich: base URL must start with http:// or https://")
 	}
 	if u.Host == "" {
-		return nil, fmt.Errorf("immich: base URL %q has no host", raw)
+		return nil, errors.New("immich: base URL has no host")
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("immich: base URL %q must not have a query or fragment", raw)
+		return nil, errors.New("immich: base URL must not have a query or fragment")
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawPath = ""

@@ -24,7 +24,8 @@ func (d redactingDoer) Do(req *http.Request) (*http.Response, error) {
 }
 
 // redactURLError returns err with the key and slug query values in a
-// *url.Error's URL replaced by "REDACTED". Other errors are returned as is.
+// *url.Error's URL replaced by "REDACTED". Only the URL field is rewritten,
+// not the wrapped error. Other errors are returned as is.
 func redactURLError(err error) error {
 	ue, ok := err.(*url.Error)
 	if !ok {
@@ -53,6 +54,7 @@ func redactQuery(raw string) string {
 		if n, err := url.QueryUnescape(name); err == nil {
 			name = n
 		}
+		// Exact match: Immich's parameter names are case sensitive.
 		for _, r := range redactedParams {
 			if name == r {
 				parts[i] = r + "=REDACTED"

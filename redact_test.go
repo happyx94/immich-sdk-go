@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -15,6 +14,32 @@ import (
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A rejected base URL must not show a password it carried, even a malformed one.
+func TestBadBaseURLHidesPassword(t *testing.T) {
+	for _, raw := range []string{
+		"http://u:s3cret@h/%zz",
+		"http://u:s3cret@h:bad/",
+		"ftp://u:s3cret@h",
+		"http://u:s3cret@",
+		"u:s3cret@h:2283",
+		"http:/u:s3cret@h",
+		"http://u:pa/s3cret@h",
+		"http://u:s3cret@h/?x=1",
+	} {
+		_, err := NewClient(raw, "")
+		if err == nil {
+			t.Fatalf("NewClient(%q): expected an error", raw)
+		}
+		if strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("error shows the password: %v", err)
+		}
+	}
+}
 
 func TestRedactQuery(t *testing.T) {
 	cases := map[string]string{
@@ -49,11 +74,9 @@ func TestRedactURLErrorKeepsOtherErrors(t *testing.T) {
 
 // A transport error from a shared link call must not print the link key.
 func TestTransportErrorHidesSharedLinkKey(t *testing.T) {
-	srv := httptest.NewServer(http.NotFoundHandler())
-	base := srv.URL
-	srv.Close() // nothing listens there now, so every request fails to connect
-
-	c, err := NewClient(base, "")
+	// A transport that always fails gives the same *url.Error as a refused connection, with no network.
+	fail := roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("connection refused") })
+	c, err := NewClient("http://immich.example", "", WithClient(&http.Client{Transport: fail}))
 	if err != nil {
 		t.Fatal(err)
 	}
