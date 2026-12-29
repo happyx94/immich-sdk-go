@@ -165,12 +165,15 @@ func TestFindFilesUnicode(t *testing.T) {
 	// A combining mark (U+0301) right after "/" or a leading "." must not
 	// change where names split or what counts as hidden. Order is by UTF-8
 	// bytes, and only A-Z are folded in extensions.
-	root := makeTree(t, "a/\u0301b.jpg", ".\u0301x.jpg", "\u00e9.jpg", "z.jpg", "Z.jpg", "f.I", "f.\u0130")
+	// Names are picked to list the same on case-insensitive and normalizing
+	// file systems (macOS): no two differ only by case, and U+00F8 has no
+	// decomposed form.
+	root := makeTree(t, "a/\u0301b.jpg", ".\u0301x.jpg", "\u00f8.jpg", "z.jpg", "Y.jpg", "f.I", "f.\u0130")
 	got, err := FindFiles(root, &WalkOptions{Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, want := relAll(t, root, got), []string{"Z.jpg", "a/\u0301b.jpg", "z.jpg", "\u00e9.jpg"}; !reflect.DeepEqual(r, want) {
+	if r, want := relAll(t, root, got), []string{"Y.jpg", "a/\u0301b.jpg", "z.jpg", "\u00f8.jpg"}; !reflect.DeepEqual(r, want) {
 		t.Fatalf("got %q, want %q", r, want)
 	}
 	got, err = FindFiles(root, &WalkOptions{Recursive: true, Include: []string{"a/*"}})
