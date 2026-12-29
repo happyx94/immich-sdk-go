@@ -6,11 +6,13 @@ package immich
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -85,6 +87,11 @@ func TestFindFiles(t *testing.T) {
 		{"star does not cross slash", &WalkOptions{Recursive: true, Include: []string{"2024/*.jpg"}}, []string{}},
 		{"exclude file", &WalkOptions{Exclude: []string{"*.mp4", "/a.jpg"}}, []string{"b.JPG", "x.heic"}},
 		{"extensions", &WalkOptions{Extensions: []string{".TXT", "md"}, Recursive: true}, []string{"2024/notes.md", "c.txt"}},
+		{"exclude path prunes folder", &WalkOptions{Recursive: true, Exclude: []string{"2024/01"}}, []string{
+			"2024/02/r.jpg", "a.b/c.jpg", "a.jpg", "a/b.jpg", "b.JPG", "d.mp4", "node_modules/m.jpg", "x.heic"}},
+		{"exclude double star prunes folder", &WalkOptions{Recursive: true, Exclude: []string{"2024/**", "node_modules/"}}, []string{
+			"a.b/c.jpg", "a.jpg", "a/b.jpg", "b.JPG", "d.mp4", "x.heic"}},
+		{"empty extension entries dropped", &WalkOptions{Extensions: []string{"", ".", "txt"}}, []string{"c.txt"}},
 		{"any extension", &WalkOptions{AnyExtension: true, Extensions: []string{"jpg"}}, []string{
 			"a.jpg", "b.JPG", "c.txt", "d.mp4", "e.xmp", "noext", "x.heic"}},
 	}
@@ -134,23 +141,57 @@ func TestFindFilesSkipsSymlinks(t *testing.T) {
 	if r := relAll(t, root, got); !reflect.DeepEqual(r, []string{"dir/in.jpg", "real.jpg"}) {
 		t.Fatalf("got %q", r)
 	}
-	// The root itself may be a link.
+	// The root itself may be a link, also when walking into subfolders.
+	if err := os.MkdirAll(filepath.Join(other, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "sub", "deep.jpg"), []byte("deep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	link := filepath.Join(t.TempDir(), "rootlink")
 	if err := os.Symlink(other, link); err != nil {
 		t.Fatal(err)
 	}
-	got, err = FindFiles(link, nil)
+	got, err = FindFiles(link, &WalkOptions{Recursive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got, []string{filepath.Join(link, "outside.jpg")}) {
-		t.Fatalf("got %q", got)
+	if want := []string{filepath.Join(link, "outside.jpg"), filepath.Join(link, "sub", "deep.jpg")}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestFindFilesUnicode(t *testing.T) {
+	// A combining mark (U+0301) right after "/" or a leading "." must not
+	// change where names split or what counts as hidden. Order is by UTF-8
+	// bytes, and only A-Z are folded in extensions.
+	root := makeTree(t, "a/\u0301b.jpg", ".\u0301x.jpg", "\u00e9.jpg", "z.jpg", "Z.jpg", "f.I", "f.\u0130")
+	got, err := FindFiles(root, &WalkOptions{Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, want := relAll(t, root, got), []string{"Z.jpg", "a/\u0301b.jpg", "z.jpg", "\u00e9.jpg"}; !reflect.DeepEqual(r, want) {
+		t.Fatalf("got %q, want %q", r, want)
+	}
+	got, err = FindFiles(root, &WalkOptions{Recursive: true, Include: []string{"a/*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, want := relAll(t, root, got), []string{"a/\u0301b.jpg"}; !reflect.DeepEqual(r, want) {
+		t.Fatalf("include a/*: got %q", r)
+	}
+	got, err = FindFiles(root, &WalkOptions{Extensions: []string{"i"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, want := relAll(t, root, got), []string{"f.I"}; !reflect.DeepEqual(r, want) {
+		t.Fatalf("extension i: got %q", r)
 	}
 }
 
 func TestFindFilesErrors(t *testing.T) {
 	root := makeTree(t, "a.jpg")
-	for _, bad := range []string{"[abc", "a/[", "", "/", "a//b"} {
+	for _, bad := range []string{"[abc", "a/[", "", "/", "a//b", "[]", "[!]"} {
 		_, err := FindFiles(root, &WalkOptions{Exclude: []string{bad}})
 		var pe *PatternError
 		if !errors.As(err, &pe) || pe.Pattern != bad {
@@ -160,8 +201,9 @@ func TestFindFilesErrors(t *testing.T) {
 	if _, err := FindFiles(filepath.Join(root, "nope"), nil); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("missing root: %v", err)
 	}
-	if _, err := FindFiles(filepath.Join(root, "a.jpg"), nil); err == nil {
-		t.Errorf("file as root: no error")
+	var pathErr *fs.PathError
+	if _, err := FindFiles(filepath.Join(root, "a.jpg"), nil); !errors.Is(err, syscall.ENOTDIR) || !errors.As(err, &pathErr) {
+		t.Errorf("file as root: %v", err)
 	}
 }
 
@@ -218,6 +260,11 @@ func TestDefaultMediaExtensionsIsACopy(t *testing.T) {
 	if DefaultMediaExtensions()[0] == "changed" {
 		t.Fatal("DefaultMediaExtensions shares its slice")
 	}
+	for _, x := range DefaultMediaExtensions() {
+		if x == "xmp" {
+			t.Error("xmp sidecars should not be in the list")
+		}
+	}
 	for _, e := range []string{"jpg", "heic", "dng", "mp4", "mov"} {
 		found := false
 		for _, x := range DefaultMediaExtensions() {
@@ -254,6 +301,16 @@ func TestUploadDir(t *testing.T) {
 	}
 	if len(lib.checks) != 0 {
 		t.Fatal("checked files after a walk error")
+	}
+
+	// A context that ended during the walk sends nothing.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if res, err := c.UploadDir(ctx, root, nil, nil); res != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: %v %v", res, err)
+	}
+	if len(lib.checks) != 0 {
+		t.Fatal("checked files after cancel")
 	}
 
 	// An empty folder makes no requests.

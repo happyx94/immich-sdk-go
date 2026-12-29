@@ -134,7 +134,7 @@ Helpers on top of the generated code:
   `UploadMissingFailed` (with the error). A file that changes after it was hashed fails with `*FileChangedError`.
 - `c.UploadDir(ctx, dir, &immich.WalkOptions{Recursive: true}, nil)` does the same for a folder. By default it picks
   the image and video types Immich accepts, directly in the folder, and skips hidden files. `Include` and `Exclude`
-  take glob patterns (`*.jpg`, `2024/**`, `[!.]*`); a pattern without a `/` matches names at any depth, and an
+  take glob patterns (`*.jpg`, `2024/**`, `IMG_*.jpg`); a pattern without a `/` matches names at any depth, and an
   excluded folder is not entered. Symlinks are skipped. `immich.FindFiles` returns the list without uploading.
 - Upload progress: set `OnProgress` on `UploadRequest` or `UploadMissingOptions`, or call
   `c.UploadFileWithProgress(ctx, path, fn)`. It reports bytes sent per file, at most once per 1% of the file (and at

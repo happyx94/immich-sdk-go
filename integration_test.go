@@ -190,16 +190,24 @@ func TestIntegration(t *testing.T) {
 	// skipped, the new photo is sent, and the hidden file and the text file
 	// are left out.
 	tree := t.TempDir()
-	if err := os.MkdirAll(tree+"/sub", 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(tree, "sub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	data3 := testJPEG(t)
 	for name, b := range map[string][]byte{"sub/copy.jpg": data, "dir-new.JPG": data3, ".hidden.jpg": testJPEG(t), "notes.txt": []byte("x")} {
-		if err := os.WriteFile(tree+"/"+name, b, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(tree, filepath.FromSlash(name)), b, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	dirRes, err := c.UploadDir(ctx, tree, &immich.WalkOptions{Recursive: true}, nil)
+	for _, r := range dirRes {
+		if r.Status == immich.UploadMissingUploaded {
+			id := r.AssetID
+			defer func() {
+				_, _ = c.DeleteAssetsWithResponse(context.Background(), immich.AssetBulkDeleteDto{Ids: []immich.UUID{id}, Force: ptr(true)})
+			}()
+		}
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,10 +217,6 @@ func TestIntegration(t *testing.T) {
 	if dirRes[0].Status != immich.UploadMissingUploaded || dirRes[1].Status != immich.UploadMissingSkipped || dirRes[1].AssetID != up.Id {
 		t.Fatalf("UploadDir results = %+v", dirRes)
 	}
-	dirID := dirRes[0].AssetID
-	defer func() {
-		_, _ = c.DeleteAssetsWithResponse(context.Background(), immich.AssetBulkDeleteDto{Ids: []immich.UUID{dirID}, Force: ptr(true)})
-	}()
 
 	info, err := c.GetAssetInfoWithResponse(ctx, up.Id, nil)
 	must(t, info, err)

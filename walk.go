@@ -6,10 +6,12 @@ package immich
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 // defaultMediaExtensions are the image and video extensions Immich v4.0.1
@@ -55,9 +57,9 @@ type WalkOptions struct {
 	// IncludeHidden also picks files and enters directories whose name
 	// starts with ".". By default they are skipped.
 	IncludeHidden bool
-	// Extensions keeps only files with one of these extensions, compared
-	// without case; a leading "." is ignored. Empty means
-	// [DefaultMediaExtensions].
+	// Extensions keeps only files with one of these extensions; a leading "."
+	// is ignored, A-Z match either case, and empty entries are dropped. Empty
+	// means [DefaultMediaExtensions].
 	Extensions []string
 	// AnyExtension turns the extension filter off; Extensions is ignored.
 	AnyExtension bool
@@ -80,7 +82,8 @@ func (e *PatternError) Error() string {
 //
 // Only regular files are picked. Symbolic links inside root are skipped,
 // whether they point to files or directories; root itself may be a link.
-// root must be a directory. An error reading root or any directory it enters
+// root must be a directory; if it is a file, the error is a [*fs.PathError]
+// wrapping syscall.ENOTDIR. An error reading root or any directory it enters
 // stops the walk and is returned, as is a bad pattern ([*PatternError]).
 func FindFiles(root string, opts *WalkOptions) ([]string, error) {
 	var o WalkOptions
@@ -102,7 +105,9 @@ func FindFiles(root string, opts *WalkOptions) ([]string, error) {
 			list = defaultMediaExtensions
 		}
 		for _, e := range list {
-			exts[strings.ToLower(strings.TrimPrefix(e, "."))] = true
+			if e = asciiLower(strings.TrimPrefix(e, ".")); e != "" {
+				exts[e] = true
+			}
 		}
 	}
 
@@ -111,13 +116,14 @@ func FindFiles(root string, opts *WalkOptions) ([]string, error) {
 		return nil, fmt.Errorf("immich: walk: %w", err)
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("immich: walk: %s is not a directory", root)
+		return nil, &fs.PathError{Op: "walk", Path: root, Err: syscall.ENOTDIR}
 	}
 
 	type found struct{ rel, path string }
 	var files []found
-	var walk func(dir, rel string) error
-	walk = func(dir, rel string) error {
+	// segs is the relative path of dir, one entry per name.
+	var walk func(dir, rel string, segs []string) error
+	walk = func(dir, rel string, segs []string) error {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return fmt.Errorf("immich: walk: %w", err)
@@ -132,25 +138,26 @@ func FindFiles(root string, opts *WalkOptions) ([]string, error) {
 				childRel = rel + "/" + name
 			}
 			childPath := filepath.Join(dir, name)
+			childSegs := append(segs[:len(segs):len(segs)], name)
 			t := e.Type()
 			switch {
 			case t&os.ModeSymlink != 0:
 				continue
 			case t.IsDir():
-				if !o.Recursive || matchAny(exclude, childRel, name) {
+				if !o.Recursive || matchAny(exclude, childSegs) {
 					continue
 				}
-				if err := walk(childPath, childRel); err != nil {
+				if err := walk(childPath, childRel, childSegs); err != nil {
 					return err
 				}
 			case t.IsRegular():
 				if !o.AnyExtension && !exts[fileExtension(name)] {
 					continue
 				}
-				if len(include) > 0 && !matchAny(include, childRel, name) {
+				if len(include) > 0 && !matchAny(include, childSegs) {
 					continue
 				}
-				if matchAny(exclude, childRel, name) {
+				if matchAny(exclude, childSegs) {
 					continue
 				}
 				files = append(files, found{childRel, childPath})
@@ -158,7 +165,7 @@ func FindFiles(root string, opts *WalkOptions) ([]string, error) {
 		}
 		return nil
 	}
-	if err := walk(root, ""); err != nil {
+	if err := walk(root, "", nil); err != nil {
 		return nil, err
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })
@@ -172,7 +179,9 @@ func FindFiles(root string, opts *WalkOptions) ([]string, error) {
 // UploadDir uploads the files under root that the server doesn't have yet:
 // it picks files with [FindFiles] using walk (nil for the defaults) and passes
 // them to [Client.UploadMissing] with opts. If the walk fails, nothing is
-// uploaded and its error is returned with nil results. Otherwise the results
+// uploaded and its error is returned with nil results; if ctx has ended by
+// the time the walk is done, nothing is sent and ctx's error is returned with
+// nil results. Otherwise the results
 // and error are those of UploadMissing, one result per picked file in
 // FindFiles order.
 func (c *Client) UploadDir(ctx context.Context, root string, walk *WalkOptions, opts *UploadMissingOptions, reqEditors ...RequestEditorFn) ([]UploadMissingResult, error) {
@@ -186,14 +195,26 @@ func (c *Client) UploadDir(ctx context.Context, root string, walk *WalkOptions, 
 	return c.UploadMissing(ctx, paths, opts, reqEditors...)
 }
 
-// fileExtension is the lower-case text after the last "." in name, or "" if
-// there is none or the only dot starts the name.
+// fileExtension is the text after the last "." in name with A-Z lower-cased,
+// or "" if there is none or the only dot starts the name.
 func fileExtension(name string) string {
 	i := strings.LastIndexByte(name, '.')
 	if i <= 0 {
 		return ""
 	}
-	return strings.ToLower(name[i+1:])
+	return asciiLower(name[i+1:])
+}
+
+// asciiLower lower-cases A-Z only, so extension matching doesn't depend on
+// Unicode case rules.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 type pattern struct {
@@ -219,13 +240,15 @@ func compilePatterns(list []string) ([]pattern, error) {
 	return out, nil
 }
 
-func matchAny(ps []pattern, rel, name string) bool {
+// matchAny reports whether any pattern matches path, the relative path one
+// entry per name; its last entry is the file or directory name.
+func matchAny(ps []pattern, path []string) bool {
 	for _, p := range ps {
 		if p.baseOnly {
-			if segmentMatch(p.segs[0], name) {
+			if segmentMatch(p.segs[0], path[len(path)-1]) {
 				return true
 			}
-		} else if pathMatch(p.segs, strings.Split(rel, "/")) {
+		} else if pathMatch(p.segs, path) {
 			return true
 		}
 	}
