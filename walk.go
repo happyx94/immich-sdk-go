@@ -183,7 +183,8 @@ func FindFiles(root string, opts *WalkOptions) ([]string, error) {
 // the time the walk is done, nothing is sent and ctx's error is returned with
 // nil results. Otherwise the results
 // and error are those of UploadMissing, one result per picked file in
-// FindFiles order.
+// FindFiles order. Set [UploadMissingOptions.DryRun] to see what would be sent
+// without sending it.
 func (c *Client) UploadDir(ctx context.Context, root string, walk *WalkOptions, opts *UploadMissingOptions, reqEditors ...RequestEditorFn) ([]UploadMissingResult, error) {
 	paths, err := FindFiles(root, walk)
 	if err != nil {

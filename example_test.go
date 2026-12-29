@@ -65,6 +65,43 @@ func ExampleClient_UploadFile() {
 	fmt.Println(res.Id, res.Status) // status is "created" or "duplicate"
 }
 
+// Preview a folder with a dry run, then upload what is missing and print
+// progress as it goes.
+func ExampleClient_UploadDir() {
+	c, err := immich.NewClient("https://photos.example.com", os.Getenv("IMMICH_API_KEY"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx := context.Background()
+	walk := &immich.WalkOptions{Recursive: true, Exclude: []string{"Thumbs/**"}}
+
+	preview, err := c.UploadDir(ctx, "Camera", walk, &immich.UploadMissingOptions{DryRun: true})
+	if err != nil {
+		log.Fatal(err)
+	}
+	counts := map[immich.UploadMissingStatus]int{}
+	for _, r := range preview {
+		counts[r.Status]++
+	}
+	fmt.Printf("%d files: %d to send, %d already there, %d failed\n", len(preview),
+		counts[immich.UploadMissingWouldUpload], counts[immich.UploadMissingSkipped], counts[immich.UploadMissingFailed])
+
+	res, err := c.UploadDir(ctx, "Camera", walk, &immich.UploadMissingOptions{
+		OnProgress: func(p immich.UploadMissingProgress) {
+			fmt.Printf("\r%d/%d bytes", p.AllSent, p.AllQueued)
+		},
+		OnResult: func(r immich.UploadMissingResult) {
+			if r.Status == immich.UploadMissingFailed {
+				fmt.Printf("\n%s: %v\n", r.Path, r.Err)
+			}
+		},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("\ndone, %d files\n", len(res))
+}
+
 func ExampleClient_SearchSmartWithResponse() {
 	c, err := immich.NewClient("https://photos.example.com", os.Getenv("IMMICH_API_KEY"))
 	if err != nil {

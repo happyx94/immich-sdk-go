@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.11 (2026-12-28)
+
+- `UploadMissingOptions.DryRun` hashes the files and asks the server which ones it has, but uploads nothing. Files a
+  real run would send come back as `UploadMissingWouldUpload`; skipped and failed files are reported as before. Works
+  for `UploadDir` too, so you can preview a folder before sending it.
+- New example for `UploadDir`: a dry run, then the upload with a progress line.
+
 ## 0.1.10 (2026-12-28)
 
 - `UploadDir` uploads the files in a folder that the server doesn't have yet, on top of `UploadMissing`.

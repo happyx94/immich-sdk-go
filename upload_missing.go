@@ -28,6 +28,10 @@ const (
 	// UploadMissingFailed means the file could not be read, checked or
 	// uploaded. Err says why.
 	UploadMissingFailed UploadMissingStatus = "failed"
+	// UploadMissingWouldUpload is only used with
+	// [UploadMissingOptions.DryRun]: the server said it would take the file,
+	// so a real run would send it. AssetID is empty.
+	UploadMissingWouldUpload UploadMissingStatus = "would-upload"
 )
 
 // UploadMissingResult is the outcome for one path passed to
@@ -41,7 +45,7 @@ type UploadMissingResult struct {
 	// Status is what happened to the file.
 	Status UploadMissingStatus
 	// AssetID is the new asset for UploadMissingUploaded and the existing one
-	// for UploadMissingSkipped.
+	// for UploadMissingSkipped. Empty otherwise.
 	AssetID UUID
 	// IsTrashed is true when the file was skipped because of an asset that is
 	// in the trash. Restore it to see it again; the file was not sent. It is
@@ -72,6 +76,14 @@ type UploadMissingOptions struct {
 	// slow callback holds up the uploads. A file's progress calls all come
 	// before its result.
 	OnProgress func(UploadMissingProgress)
+	// DryRun hashes the files and asks the server which ones it already has,
+	// but sends nothing. Files a real run would upload get status
+	// UploadMissingWouldUpload; skipped and failed files are reported as
+	// usual. Identical files in the same batch all get UploadMissingWouldUpload,
+	// although a real run would send one and skip the rest. OnResult is
+	// still called for every file; OnProgress is never called, since no file
+	// is sent.
+	DryRun bool
 }
 
 // UploadRejectedError is returned in [UploadMissingResult.Err] when the bulk
@@ -123,6 +135,9 @@ func (e *FileChangedError) Error() string {
 // non-nil only when ctx ends early; files not finished by then have status
 // UploadMissingFailed with ctx's error. That includes read errors in a batch
 // that had not started yet.
+//
+// With [UploadMissingOptions.DryRun] set, files are hashed and checked but not
+// sent; see that field.
 func (c *Client) UploadMissing(ctx context.Context, paths []string, opts *UploadMissingOptions, reqEditors ...RequestEditorFn) ([]UploadMissingResult, error) {
 	return c.uploadMissing(ctx, paths, opts, hashFile, reqEditors)
 }
@@ -214,7 +229,7 @@ func (c *Client) uploadMissingBatches(ctx context.Context, paths []string, o Upl
 			next = make(chan hashedBatch, 1)
 			go func() { next <- hashBatch(hashCtx, paths, ns, min(ns+o.BatchSize, len(paths)), hash) }()
 		}
-		c.uploadMissingBatch(ctx, paths, cur, o.Concurrency, tracker, record, reqEditors)
+		c.uploadMissingBatch(ctx, paths, cur, o, tracker, record, reqEditors)
 		if next == nil {
 			return
 		}
@@ -252,7 +267,7 @@ func hashBatch(ctx context.Context, paths []string, start, end int, hash hashFun
 	return b
 }
 
-func (c *Client) uploadMissingBatch(ctx context.Context, paths []string, b hashedBatch, concurrency int, tracker *progressTracker, record func(int, UploadMissingResult), reqEditors []RequestEditorFn) {
+func (c *Client) uploadMissingBatch(ctx context.Context, paths []string, b hashedBatch, o UploadMissingOptions, tracker *progressTracker, record func(int, UploadMissingResult), reqEditors []RequestEditorFn) {
 	fail := func(i int, checksum string, err error) {
 		record(i, UploadMissingResult{Path: paths[i], Checksum: checksum, Status: UploadMissingFailed, Err: err})
 	}
@@ -324,6 +339,16 @@ func (c *Client) uploadMissingBatch(ctx context.Context, paths []string, b hashe
 		}
 	}
 
+	if o.DryRun {
+		for _, g := range toUpload {
+			sum := g[0].checksum
+			for _, f := range g {
+				record(f.index, UploadMissingResult{Path: f.path, Checksum: sum, Status: UploadMissingWouldUpload})
+			}
+		}
+		return
+	}
+
 	// One upload per group, so each group's size counts once.
 	var queued int64
 	for _, g := range toUpload {
@@ -340,7 +365,7 @@ func (c *Client) uploadMissingBatch(ctx context.Context, paths []string, b hashe
 	jobs := make(chan []hashedFile)
 	out := make(chan groupResult)
 	var wg sync.WaitGroup
-	for range min(concurrency, len(toUpload)) {
+	for range min(o.Concurrency, len(toUpload)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

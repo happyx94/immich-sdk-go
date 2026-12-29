@@ -136,6 +136,8 @@ Helpers on top of the generated code:
   the image and video types Immich accepts, directly in the folder, and skips hidden files. `Include` and `Exclude`
   take glob patterns (`*.jpg`, `2024/**`, `IMG_*.jpg`); a pattern without a `/` matches names at any depth, and an
   excluded folder is not entered. Symlinks are skipped. `immich.FindFiles` returns the list without uploading.
+- Set `DryRun` on `UploadMissingOptions` to see what `UploadMissing` or `UploadDir` would send: files are hashed and
+  checked, nothing is uploaded, and the ones a real run would send get status `UploadMissingWouldUpload`.
 - Upload progress: set `OnProgress` on `UploadRequest` or `UploadMissingOptions`, or call
   `c.UploadFileWithProgress(ctx, path, fn)`. It reports bytes sent per file, at most once per 1% of the file (and at
   least 256 KiB apart) plus once at the end. `UploadMissing` also gives running totals for the whole call.

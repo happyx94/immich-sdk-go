@@ -199,6 +199,14 @@ func TestIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A dry run first: same answers, nothing sent.
+	dry, err := c.UploadDir(ctx, tree, &immich.WalkOptions{Recursive: true}, &immich.UploadMissingOptions{DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dry) != 2 || dry[0].Status != immich.UploadMissingWouldUpload || dry[1].Status != immich.UploadMissingSkipped || dry[1].AssetID != up.Id {
+		t.Fatalf("UploadDir dry run: got %d results: %+v", len(dry), dry)
+	}
 	dirRes, err := c.UploadDir(ctx, tree, &immich.WalkOptions{Recursive: true}, nil)
 	for _, r := range dirRes {
 		if r.Status == immich.UploadMissingUploaded {
