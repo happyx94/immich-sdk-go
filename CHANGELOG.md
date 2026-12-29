@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.10 (2026-12-28)
+
+- `UploadDir` uploads the files in a folder that the server doesn't have yet, on top of `UploadMissing`.
+  `FindFiles` returns the same list without uploading.
+- `WalkOptions` picks the files: `Recursive`, `Include` and `Exclude` glob patterns (`*`, `?`, `[a-z]`, `[!a]`, and
+  `**` for any number of folders), `IncludeHidden`, and `Extensions` or `AnyExtension`. By default it takes the image
+  and video types Immich v4.0.1 accepts (`DefaultMediaExtensions`), directly in the folder, without hidden files.
+  An excluded folder is not entered, symlinks are skipped, and results are sorted by relative path.
+- Same rules as `uploadDirectory` in the Swift SDK.
+
 ## 0.1.9 (2026-12-28)
 
 - Transport errors no longer show a shared link's key or slug. `http.Client` puts the full request URL in its
