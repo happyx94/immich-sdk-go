@@ -79,8 +79,9 @@ type UploadMissingOptions struct {
 	// DryRun hashes the files and asks the server which ones it already has,
 	// but sends nothing. Files a real run would upload get status
 	// UploadMissingWouldUpload; skipped and failed files are reported as
-	// usual. Identical files in the same batch all get UploadMissingWouldUpload,
-	// although a real run would send one and skip the rest. OnResult is
+	// usual. Identical files all get UploadMissingWouldUpload, whether they are
+	// in the same batch or in different batches, although a real run would
+	// send one copy and skip the rest. OnResult is
 	// still called for every file; OnProgress is never called, since no file
 	// is sent.
 	DryRun bool
