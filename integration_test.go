@@ -573,6 +573,52 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("resumable original through a link without downloads: %v", err)
 	}
 
+	// Sync stream: needs the session, not the API key.
+	syncTypes := []immich.SyncRequestType{immich.SyncRequestTypeAuthUsersV1, immich.SyncRequestTypeAssetsV2}
+	readSync := func(cl *immich.Client, opts *immich.SyncStreamOptions) (map[immich.UUID]bool, *immich.SyncAcks, []immich.SyncEntityType, error) {
+		seen := map[immich.UUID]bool{}
+		acks := &immich.SyncAcks{}
+		var types []immich.SyncEntityType
+		for ev, err := range cl.SyncStream(ctx, syncTypes, opts) {
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			types = append(types, ev.Type)
+			if ev.Type == immich.SyncEntityTypeAssetV2 {
+				var a struct {
+					ID immich.UUID `json:"id"`
+				}
+				if err := ev.Decode(&a); err != nil {
+					return nil, nil, nil, err
+				}
+				seen[a.ID] = true
+			}
+			acks.Add(ev.Ack)
+		}
+		return seen, acks, types, nil
+	}
+	if _, _, _, err := readSync(c, nil); !errors.As(err, &aerr) || aerr.StatusCode != http.StatusForbidden {
+		t.Fatalf("sync stream with an API key: %v", err)
+	}
+	seen, acks, types, err := readSync(session, nil)
+	if err != nil {
+		t.Fatalf("sync stream: %v", err)
+	}
+	if !seen[up.Id] || !seen[up2.Id] || !seen[vup.Id] || types[0] != immich.SyncEntityTypeAuthUserV1 || types[len(types)-1] != immich.SyncEntityTypeSyncCompleteV1 {
+		t.Fatalf("sync stream: types %v, assets %v", types, seen)
+	}
+	if err := session.AckSync(ctx, acks); err != nil || acks.Len() != 0 {
+		t.Fatalf("AckSync: %v", err)
+	}
+	seen, _, types, err = readSync(session, nil)
+	if err != nil || seen[up.Id] || seen[up2.Id] || seen[vup.Id] || types[len(types)-1] != immich.SyncEntityTypeSyncCompleteV1 {
+		t.Fatalf("sync stream after ack: types %v, assets %v, err %v", types, seen, err)
+	}
+	seen, _, _, err = readSync(session, &immich.SyncStreamOptions{Reset: true})
+	if err != nil || !seen[up.Id] || !seen[vup.Id] {
+		t.Fatalf("sync stream with Reset: assets %v, err %v", seen, err)
+	}
+
 	del, err := c.DeleteAssetsWithResponse(ctx, immich.AssetBulkDeleteDto{Ids: ids, Force: ptr(true)})
 	must(t, del, err)
 }

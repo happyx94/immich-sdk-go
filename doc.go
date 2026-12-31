@@ -22,7 +22,8 @@
 // [Client.Download] and [Client.Thumbnail] for streaming files,
 // [Client.DownloadToFile] to save an original to disk,
 // [Client.SearchAssetPages], [Client.SearchSmartPages] and [Client.SearchAll]
-// to page through searches, and [CheckResponse] to turn non-2xx responses into
+// to page through searches, [Client.SyncStream] and [Client.AckSync] for the
+// sync stream, and [CheckResponse] to turn non-2xx responses into
 // an [*APIError].
 //
 // Fields that the API allows to be null use

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.12 (2026-12-30)
+
+- `SyncStream` reads the sync stream (`POST /sync/stream`) line by line as an iterator of `SyncEvent` (type, raw
+  data, ack), with `Decode` for the data. It stops after `SyncCompleteV1` or `SyncResetV1`. A stream that ends
+  before either, including a dropped connection, gives `ErrSyncIncomplete` instead of looking like a finished sync.
+  Lines are capped at 16 MiB by default (`SyncStreamOptions.MaxLineSize`); `Reset` starts the sync over. Checked
+  against Immich v4.0.1.
+- `SyncAcks` collects acks and keeps what Immich v4.0.1 would keep: the last ack per type, every
+  `SyncPendingResetV1` ack, and only the `SyncResetV1` ack once there is one. `AckSync` sends them and clears the
+  set on success.
+
 ## 0.1.11 (2026-12-28)
 
 - `UploadMissingOptions.DryRun` hashes the files and asks the server which ones it has, but uploads nothing. Files a

@@ -205,6 +205,40 @@ Helpers on top of the generated code:
   }
   ```
 
+- `c.SyncStream(ctx, types, opts)` reads the sync stream Immich's mobile app uses (`POST /sync/stream`, JSON lines)
+  as an iterator of `immich.SyncEvent` values: `Type`, raw `Data` and `Ack`. The data shapes aren't in the OpenAPI
+  spec, so decode `Data` into your own struct with `ev.Decode(&v)`. A full stream ends with `SyncCompleteV1`; a body
+  that ends without it gives `immich.ErrSyncIncomplete`, so you know to open it again. On `SyncResetV1`, clear what
+  you stored, ack it and start over. Add the ack of every event, including `SyncAckV1` lines, to an
+  `immich.SyncAcks`. It keeps what the server would keep, the last ack per type, so a request stays well under the
+  server's limit of 1000, and `c.AckSync` sends them. Sync needs a session token (`WithAccessToken`); an API key
+  gets a 403.
+
+  ```go
+  var acks immich.SyncAcks
+  for ev, err := range c.SyncStream(ctx, []immich.SyncRequestType{immich.SyncRequestTypeAssetsV2}, nil) {
+      if err != nil {
+          _ = c.AckSync(context.WithoutCancel(ctx), &acks) // what was stored before the error still counts
+          return err
+      }
+      switch ev.Type {
+      case immich.SyncEntityTypeAssetV2:
+          var a struct {
+              ID               immich.UUID `json:"id"`
+              OriginalFileName string      `json:"originalFileName"`
+          }
+          if err := ev.Decode(&a); err != nil {
+              return err
+          }
+          // store a
+      case immich.SyncEntityTypeAssetDeleteV1:
+          // remove it
+      }
+      acks.Add(ev.Ack)
+  }
+  return c.AckSync(ctx, &acks)
+  ```
+
 Auth:
 
 - API key: `immich.NewClient(url, apiKey)`, sent as `x-api-key`.
@@ -241,7 +275,7 @@ Choices worth knowing:
 ## Not covered
 
 - Realtime WebSocket events (socket.io). They aren't in the OpenAPI spec.
-- The JSON-lines body of the sync stream is returned as raw bytes; parse it yourself.
+- Typed structs for the sync stream data. Immich doesn't publish them in the spec, so `SyncEvent.Data` is raw JSON.
 
 ## License
 
