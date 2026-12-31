@@ -11,4 +11,8 @@ Keep changes small and focused.
 - **Integration test**: `integration_test.go` needs a throwaway Immich server, see the comment at its top. CI runs
   it against the pinned release.
 
+## Security
+
+Please report security problems privately, as described in [SECURITY.md](SECURITY.md).
+
 By contributing you agree that your contribution is licensed under the Apache License 2.0.
